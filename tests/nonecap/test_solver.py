@@ -1,5 +1,6 @@
 import threading
 import unittest
+from unittest.mock import patch
 from al_results.nonecap.budget import Budget, LimitReached, ChargeUnconfirmed
 from al_results.nonecap.client import ServiceError
 from al_results.nonecap.solver import Solver, Interrupted
@@ -96,6 +97,53 @@ class SolverTests(unittest.TestCase):
         with self.assertRaises(ServiceError): self.solve()
         self.assertEqual(self.client.creates, 1)
         self.assertTrue(self.budget.blocked)
+
+    def test_timed_out_status_check_retries_the_same_job(self):
+        self.client.response['status'] = 'pending'
+        checked_jobs = []
+        def get(job):
+            checked_jobs.append(job)
+            if len(checked_jobs) == 1:
+                raise ServiceError('network_error', outcome='timeout')
+            return dict(id=job, status='solved', token='fake-token', credits_charged=2)
+        self.client.get = get
+        self.assertEqual(self.solver.solve(WIDGET, self.stop, self.skip, timeout=5), 'fake-token')
+        self.assertEqual(checked_jobs, ['solve_test', 'solve_test'])
+        self.assertEqual((self.client.creates, self.client.cancels, self.budget.spent), (1, 0, 2))
+
+    def test_two_consecutive_status_timeouts_cancel_the_job(self):
+        self.client.response['status'] = 'pending'
+        checked_jobs = []
+        def get(job):
+            checked_jobs.append(job)
+            raise ServiceError('network_error', outcome='timeout')
+        self.client.get = get
+        with self.assertRaises(ServiceError) as error:
+            self.solver.solve(WIDGET, self.stop, self.skip, timeout=5)
+        self.assertEqual(error.exception.outcome, 'timeout')
+        self.assertEqual(checked_jobs, ['solve_test', 'solve_test'])
+        self.assertEqual((self.client.creates, self.client.cancels), (1, 1))
+        self.assertFalse(self.budget.blocked)
+
+    def test_status_retry_stops_at_the_solve_deadline(self):
+        self.client.response['status'] = 'pending'
+        now = 0
+        checked_jobs = []
+        def wait(seconds):
+            nonlocal now
+            now += seconds
+        def get(job):
+            nonlocal now
+            checked_jobs.append(job)
+            now = 4.75
+            raise ServiceError('network_error', outcome='timeout')
+        self.client.get = get
+        with patch('al_results.nonecap.solver.time.monotonic', lambda: now), patch.object(self.stop, 'wait', wait):
+            with self.assertRaises(ServiceError) as error:
+                self.solver.solve(WIDGET, self.stop, self.skip, timeout=5)
+        self.assertEqual(error.exception.code, 'solve_timeout')
+        self.assertEqual(checked_jobs, ['solve_test'])
+        self.assertEqual((self.client.creates, self.client.cancels), (1, 1))
 
     def test_skip_cancels_pending_job_and_consumes_skip_signal(self):
         self.client.response['status'] = 'pending'; self.client.on_create = self.skip.set

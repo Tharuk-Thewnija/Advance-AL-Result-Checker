@@ -7,15 +7,12 @@ export a new Excel file. The main interface now uses Python and Qt Quick (PySide
 
 ## Run
 
-Version 0.4.1 fixes result parsing for negative Z-scores and blank fields,
-waits for visible result text before completing a student, prevents exports
-from silently recreating a missing checkpoint, and improves import of sparse
-Excel workbooks. Automatic collection now pauses on connection or result
-timeouts with unfinished students pending. Failure reports identify the row,
-worker, operation, and observed error category.
+Version 0.4.2 retries a timed-out NoneCAP status check once for the same job.
+If the retry also times out, collection pauses with unfinished students pending.
+Failure reports identify the row, worker, operation, and observed error category.
 
-- Installer: `dist/installer/ALResultsCollector-Setup-0.4.1.exe`.
-- Portable: extract `dist/ALResultsCollector-0.4.1-portable.zip` and open
+- Installer: `dist/installer/ALResultsCollector-Setup-0.4.2.exe`.
+- Portable: extract `dist/ALResultsCollector-0.4.2-portable.zip` and open
   `ALResultsCollector/ALResultsCollector.exe`. Keep `_internal` beside the EXE.
 - Source: double-click `run.cmd` after the setup below.
 
@@ -165,7 +162,9 @@ dashboard and [NoneCAP's pricing](https://nonecap.com/pricing/) before large run
   and additional workbooks. Changing the worker count does not raise the limits.
   Closing resets the app's local counters, not the provider's balance or charges.
 
-If the app loses its connection to NoneCAP or receives an unreadable response,
+If a status check times out, the app can check the same solve once more before
+the solve deadline. This read-only request does not start a new paid solve. If
+the connection error persists or NoneCAP returns an unreadable response,
 collection pauses across all workers. Completed rows stay saved, active workers
 can finish, and unfinished rows stay pending for Resume. The activity log names
 the failed operation. Resuming can use credits.

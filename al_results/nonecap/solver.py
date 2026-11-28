@@ -86,6 +86,7 @@ class Solver:
                 raise ServiceError('invalid_response', uncertain=True, operation='solve creation')
             deadline = time.monotonic() + timeout
             operation = 'solve creation'
+            retrying_status_timeout = False
             while True:
                 self.controls(stop, skip)
                 if reply.get('status') in ('solved', 'failed', 'expired', 'cancelled'):
@@ -102,12 +103,21 @@ class Solver:
                     return token
                 if reply.get('status') not in ('pending', 'solving'):
                     raise ServiceError('invalid_response', operation=operation)
-                if time.monotonic() >= deadline:
-                    raise ServiceError('solve_timeout')
                 stop.wait(min(.5, max(0, deadline - time.monotonic())))
                 self.controls(stop, skip)
+                if time.monotonic() >= deadline:
+                    raise ServiceError('solve_timeout', operation=operation)
                 operation = 'solve status check'
-                reply = self.client.get(job)
+                if retrying_status_timeout:
+                    self.update(status='NoneCAP status check timed out. Checking the same solve again…')
+                try:
+                    reply = self.client.get(job)
+                except ServiceError as exc:
+                    if exc.code != 'network_error' or exc.outcome != 'timeout' or retrying_status_timeout:
+                        raise
+                    retrying_status_timeout = True
+                else:
+                    retrying_status_timeout = False
         except (Interrupted, ServiceError, LimitReached) as exc:
             if isinstance(exc, ServiceError):
                 record_failure(exc.operation or 'verification', exc.code,
