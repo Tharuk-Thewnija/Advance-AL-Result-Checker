@@ -1,4 +1,5 @@
 """Timeout control flow with simulated API, browsers and real checkpoints."""
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -10,6 +11,7 @@ import pandas as pd
 from selenium.common.exceptions import TimeoutException
 
 from al_results.checkpoints import CheckpointStore
+from al_results.failure_report import capture_failures
 from al_results.models import InputWorkbook, RunConfig, RowResult
 from al_results.nonecap.budget import Budget, ChargeUnconfirmed, LimitReached
 from al_results.nonecap.client import Client, ServiceError
@@ -119,11 +121,20 @@ class TimeoutTests(unittest.TestCase):
             def immediate(self, widget, stop, skip, **kwargs):
                 return original(self, widget, stop, skip, timeout=0)
             events = []
-            with patch.object(Solver, 'solve', immediate):
-                adapter(config, book, CheckpointStore.open(book, config), events.append, threading.Event(), threading.Event())
+            with patch.object(Solver, 'solve', immediate), capture_failures(events.append) as emit:
+                adapter(config, book, CheckpointStore.open(book, config), emit, threading.Event(), threading.Event())
             terminal = events[-1]
             self.assertEqual(terminal.kind, 'stopped', terminal)
             self.assertEqual(terminal.payload['reason'], 'billing_unconfirmed' if uncertain else 'submission_timeout' if submission else 'automatic_timeout')
+            report, = root.rglob('failure-*.jsonl')
+            records = [json.loads(line) for line in report.read_text().splitlines()]
+            self.assertEqual(records[-1].get('reason'), terminal.payload['reason'])
+            self.assertEqual(records[0]['outcome'], 'result_timeout' if submission else 'solve_timeout')
+            self.assertEqual(records[0]['row'], 1)
+            if submission:
+                self.assertEqual(records[0]['wait_limit_s'], 20)
+                self.assertGreaterEqual(records[0]['elapsed_ms'], 0)
+                self.assertIn('solve_received', [step['outcome'] for step in records[0]['recent']])
             self.assertEqual((client.creates, client.cancels), (workers, 0 if submission else 1))
             self.assertFalse(adapter.disabled)
             self.assertEqual(budget.blocked, uncertain)

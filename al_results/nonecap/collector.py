@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from selenium.common.exceptions import TimeoutException, JavascriptException
 
 from al_results import collector as production
-from al_results.failure_report import record_failure
+from al_results.failure_report import record_failure, record_step
 from al_results.models import WorkerEvent
 from .budget import LimitReached, ChargeUnconfirmed
 from .client import ServiceError
@@ -128,13 +128,13 @@ class AutomaticCollector:
 
             def fetch(self, nic, config, stop_event, skip_event, captcha_ready):
                 local = SimpleNamespace(**vars(config))
-                automatic = False
+                wait_started = None
 
                 def log(text):
                     emit(WorkerEvent('log', {'text': text}))
 
                 def ready():
-                    nonlocal automatic
+                    nonlocal wait_started
                     try:
                         # Budget exhaustion takes precedence over an earlier service
                         # fallback, so later rows stay pending instead of timing out.
@@ -177,8 +177,8 @@ class AutomaticCollector:
                             if not self.driver.execute_script(script('submit.js')):
                                 raise ServiceError('submit_unavailable')
                             log('Automatic form submission triggered. Waiting for student results; token acceptance is not yet confirmed.')
-                        automatic = True
                         local.captcha_timeout = min(20, config.captcha_timeout)
+                        wait_started = time.monotonic()
                     except Interrupted as exc:
                         if exc.kind == 'stop': raise core.StopRequested()
                         raise core.SkipCurrentRow('Skipped from the GUI.')
@@ -189,7 +189,7 @@ class AutomaticCollector:
                         raise core.StopRequested()
                     except (ServiceError, JavascriptException) as exc:
                         if isinstance(exc, ServiceError):
-                            record_failure(exc.operation or 'verification', exc.code)
+                            exc.report()
                         else:
                             record_failure('verification', 'browser_error')
                         if isinstance(exc, ServiceError) and exc.code in ('network_error', 'invalid_response'):
@@ -209,12 +209,15 @@ class AutomaticCollector:
 
                 try:
                     text = super().fetch(nic, local, stop_event, skip_event, ready)
-                    if automatic and text.strip():
+                    if wait_started is not None and text.strip():
+                        record_step('result wait', 'result_visible',
+                                    elapsed_ms=round((time.monotonic() - wait_started) * 1000))
                         log('Results received after automatic submission.')
                     return text
                 except TimeoutException:
-                    if not automatic: raise
-                    record_failure('result wait', 'result_timeout', wait_limit_s=local.captcha_timeout)
+                    if wait_started is None: raise
+                    record_failure('result wait', 'result_timeout', wait_limit_s=local.captcha_timeout,
+                                   elapsed_ms=round((time.monotonic() - wait_started) * 1000))
                     # A paid token was already received. The missing result is
                     # an unknown submission outcome, not an absent student and
                     # not permission to launch a chain of manual timeouts.

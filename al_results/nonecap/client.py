@@ -9,10 +9,11 @@ import urllib.error
 import urllib.request
 from uuid import UUID
 
-from al_results.failure_report import record_failure
+from al_results.failure_report import record_failure, record_step
 
 BASE = 'https://api.nonecap.com'
 FORM_URL = 'https://www.doenets.lk/examresults'
+REQUEST_TIMEOUT = 5
 MESSAGES = {
     'unauthorized': 'NoneCAP rejected the API key.',
     'insufficient_credits': 'NoneCAP credits or daily allowance are exhausted.',
@@ -35,7 +36,15 @@ class ServiceError(Exception):
         self.http_status = http_status
         self.code = code if isinstance(code, str) else 'service_error'
         self.uncertain = uncertain
+        self._reported = False
         super().__init__(MESSAGES.get(self.code, 'NoneCAP is unavailable or returned an unexpected response.'))
+
+    def report(self, *, elapsed_ms=None, wait_limit_s=None):
+        # The same exception can cross the client, solver and collector.
+        if not self._reported or elapsed_ms is not None:
+            record_failure(self.operation or 'verification', self.outcome or self.code,
+                           http_status=self.http_status, elapsed_ms=elapsed_ms, wait_limit_s=wait_limit_s)
+            self._reported = True
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -66,7 +75,7 @@ class Client:
                                         data=json.dumps(body).encode() if body is not None else None)
         status = None
         try:
-            with urllib.request.build_opener(NoRedirects()).open(request, timeout=5) as response:
+            with urllib.request.build_opener(NoRedirects()).open(request, timeout=REQUEST_TIMEOUT) as response:
                 status = response.status
                 raw = response.read(1048577)
                 try:
@@ -95,13 +104,14 @@ class Client:
     def _request(self, method, path, body=None, *, operation):
         started = time.monotonic()
         try:
-            return self._transport(method, path, {'Authorization': 'Bearer ' + self._key,
-                                                  'Content-Type': 'application/json'}, body)
+            reply = self._transport(method, path, {'Authorization': 'Bearer ' + self._key,
+                                                   'Content-Type': 'application/json'}, body)
         except ServiceError as exc:
             exc.operation = operation
-            record_failure(operation, exc.outcome or exc.code, http_status=exc.http_status,
-                           elapsed_ms=round((time.monotonic() - started) * 1000))
+            exc.report(elapsed_ms=round((time.monotonic() - started) * 1000), wait_limit_s=REQUEST_TIMEOUT)
             raise
+        record_step(operation, 'ok', elapsed_ms=round((time.monotonic() - started) * 1000))
+        return reply
 
     def balance(self):
         data = self._request('GET', '/v1/me', operation='balance check')

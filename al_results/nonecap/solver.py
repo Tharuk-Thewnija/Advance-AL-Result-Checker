@@ -1,7 +1,7 @@
 """One paid job at a time; uncertain billing disables further automatic calls."""
 import re
 import time
-from al_results.failure_report import record_failure
+from al_results.failure_report import record_failure, record_step
 
 from .budget import LimitReached, ChargeUnconfirmed
 from .client import ServiceError
@@ -60,7 +60,8 @@ class Solver:
             except ServiceError as exc:
                 if exc.code != 'conflict': raise
                 reply = self.client.get(job)
-            self.receipt(job, reply)
+            receipt = self.receipt(job, reply)
+            record_step('cancellation', receipt['status'])
         except (ServiceError, LimitReached, TypeError, AttributeError):
             self.budget.uncertain()
         self.update()
@@ -84,7 +85,8 @@ class Solver:
                 job = None
                 self.budget.uncertain()
                 raise ServiceError('invalid_response', uncertain=True, operation='solve creation')
-            deadline = time.monotonic() + timeout
+            started = time.monotonic()
+            deadline = started + timeout
             operation = 'solve creation'
             retrying_status_timeout = False
             while True:
@@ -97,6 +99,7 @@ class Solver:
                     token = reply.get('token')
                     if reply['status'] != 'solved' or not isinstance(token, str) or not 0 < len(token) <= 65536:
                         raise ServiceError('solve_failed')
+                    record_step('verification', 'solve_received', elapsed_ms=round((time.monotonic() - started) * 1000))
                     self.update(status='Automatic solve received; submitting the form…')
                     self.solution_meta = {name: reply.get(name) for name in ('resp_key', 'user_agent')
                                           if isinstance(reply.get(name), str)}
@@ -109,6 +112,8 @@ class Solver:
                     raise ServiceError('solve_timeout', operation=operation)
                 operation = 'solve status check'
                 if retrying_status_timeout:
+                    record_step(operation, 'retry')
+                    retry_started = time.monotonic()
                     self.update(status='NoneCAP status check timed out. Checking the same solve again…')
                 try:
                     reply = self.client.get(job)
@@ -117,11 +122,12 @@ class Solver:
                         raise
                     retrying_status_timeout = True
                 else:
+                    if retrying_status_timeout:
+                        record_step(operation, 'recovered', elapsed_ms=round((time.monotonic() - retry_started) * 1000))
                     retrying_status_timeout = False
         except (Interrupted, ServiceError, LimitReached) as exc:
             if isinstance(exc, ServiceError):
-                record_failure(exc.operation or 'verification', exc.code,
-                               wait_limit_s=timeout if exc.code == 'solve_timeout' else None)
+                exc.report(wait_limit_s=timeout if exc.code == 'solve_timeout' else None)
             if job and not terminal:
                 self.cancel(job)
             elif isinstance(exc, ServiceError) and exc.uncertain:

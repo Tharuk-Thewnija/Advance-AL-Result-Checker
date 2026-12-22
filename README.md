@@ -9,7 +9,7 @@ export a new Excel file. The main interface now uses Python and Qt Quick (PySide
 
 Version 0.4.2 retries a timed-out NoneCAP status check once for the same job.
 If the retry also times out, collection pauses with unfinished students pending.
-Failure reports identify the row, worker, operation, and observed error category.
+The current source also records whether a retry recovered and why a batch paused.
 
 - Installer: `dist/installer/ALResultsCollector-Setup-0.4.2.exe`.
 - Portable: extract `dist/ALResultsCollector-0.4.2-portable.zip` and open
@@ -181,12 +181,32 @@ When an automatic run encounters a request or
 result-wait failure, the activity log shows the path to its local diagnostic file.
 Look for `failure-*.jsonl` in
 `%LOCALAPPDATA%\ALResultsCollectorQt\ALResultsCollector\diagnostics\`.
-Each line records the first observed failure for one input row in that batch,
-with its UTC time, worker, operation, error category and, when available, HTTP
-status, request duration or wait limit. The row number is the one shown in the
-activity log. The report contains no NICs, names, API keys or response bodies.
-A socket timeout identifies the operation that expired. Provider-side logs may
-still be needed to explain why it expired.
+The current source writes one local report per affected batch. Runs without
+observed failures leave no report. New files use JSON Lines with `schema` 2.
+Earlier files contain only the first observed failure per row.
+
+- **failure** identifies the row, worker, operation, UTC time and error.
+  `recent` keeps up to six preceding steps for that row. When available,
+  `elapsed_ms` measures the operation, `row_elapsed_ms` measures time since
+  starting the row, and `wait_limit_s` records the configured limit. A socket
+  timeout applies to individual blocking operations, so elapsed time for an
+  entire request can be longer. HTTP status is included when known.
+- **step** follows an affected row through events such as `retry`, `recovered`,
+  `solve_received`, `result_visible` or cancellation. A recovered status check
+  can still be followed by a separate `result_timeout`. Group entries by row
+  and worker because events from other workers may appear in between.
+- **batch_end** gives the final outcome and pause reason after active workers
+  finish. Check this entry before counting a recorded timeout as an interruption.
+  A missing final entry leaves the outcome unconfirmed.
+
+On Windows, failure entries include system RAM usage at the time of the error
+and average system CPU usage since the row started when counters are available.
+Overlapping failures help identify shared delays. Distinguishing a local network
+issue from a provider outage can still require independent logs.
+
+Only fixed categories, counts, timings and system load are recorded. The app
+does not write student identifiers, names, grades, keys, tokens, job IDs, raw
+errors or response bodies to these reports. Reporting adds no network calls.
 
 Unknown billing pauses automatic work and keeps the student pending. The app
 rechecks the same job once if its final charge is missing; this is a read-only

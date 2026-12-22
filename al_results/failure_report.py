@@ -1,9 +1,12 @@
-"""Keep the first observed failure for each input row in a single local batch report."""
+"""Local, allowlisted timelines for automatic rows that encounter a failure."""
+from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
+import os
 from threading import Lock
+import time
 from uuid import uuid4
 
 from .checkpoints import app_data_dir
@@ -19,6 +22,69 @@ _outcomes = {'timeout', 'dns_error', 'tls_error', 'connection_reset', 'connectio
              'failed', 'cancelled', 'result_timeout', 'billing_unconfirmed', 'browser_error',
              'unauthorized', 'rate_limited', 'insufficient_credits', 'key_credit_limit_exceeded',
              'validation_error', 'widget_unavailable', 'token_not_applied', 'submit_unavailable'}
+_steps = {'ok', 'retry', 'recovered', 'solve_received', 'result_visible',
+          'cancelled', 'solved', 'expired', 'failed'}
+_reasons = {'', 'automatic_limit', 'automatic_timeout', 'submission_timeout',
+            'service_connection', 'billing_unconfirmed', 'browser_closed'}
+
+
+def _cpu_times():
+    """Return system idle and total ticks. Windows includes idle in kernel ticks."""
+    if os.name == 'nt':
+        import ctypes
+        idle, kernel, user = (ctypes.c_uint64() for _ in range(3))
+        if ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+            return idle.value, kernel.value + user.value
+
+
+def _system_load(start):
+    if os.name != 'nt':
+        return {}
+    import ctypes
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [('length', ctypes.c_uint32), ('load', ctypes.c_uint32),
+                    ('sizes', ctypes.c_uint64 * 7)]
+    usage = {}
+    memory = MemoryStatus(ctypes.sizeof(MemoryStatus))
+    if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory)):
+        usage['system_ram_percent'] = memory.load
+    end = _cpu_times()
+    if start and end and end[1] > start[1]:
+        busy = 1 - (end[0] - start[0]) / (end[1] - start[1])
+        usage['system_cpu_percent'] = max(0, min(100, round(100 * busy)))
+    return usage
+
+
+class _Row:
+    def __init__(self, report, payload):
+        self.report = report
+        self.number = payload['position'] + 1
+        self.worker = payload.get('worker', 1)
+        self.started = time.monotonic()
+        self.cpu = _cpu_times()
+        self.recent = deque(maxlen=6)
+        self.affected = False
+
+    def record(self, failure, operation, outcome, **numbers):
+        operation = operation if operation in _operations else 'unknown'
+        if outcome not in (_outcomes if failure else _steps):
+            outcome = 'unclassified'
+        record = dict(operation=operation, outcome=outcome,
+                      row_elapsed_ms=round((time.monotonic() - self.started) * 1000))
+        for key in ('elapsed_ms', 'http_status', 'wait_limit_s'):
+            if type(numbers.get(key)) is int:
+                record[key] = numbers[key]
+        if not failure and (not self.affected or outcome == 'ok'):
+            self.recent.append(record)
+            return
+        record.update(row=self.number, worker=self.worker, event='failure' if failure else 'step')
+        if self.recent:
+            record['recent'] = list(self.recent)
+            self.recent.clear()
+        if failure:
+            self.affected = True
+            record.update(_system_load(self.cpu))
+        self.report.write(record)
 
 
 class _BatchReport:
@@ -26,35 +92,39 @@ class _BatchReport:
         self.emit = emit
         self.path = app_data_dir() / 'diagnostics' / f'failure-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}.jsonl'
         self.lock = Lock()
-        self.seen = set()
+        self.has_failure = False
 
     def observe(self, event):
         # Both collectors emit current on the thread that will process that row.
         if event.kind == 'current':
-            _current.set((self, event.payload['position'] + 1, event.payload.get('worker', 1)))
+            _current.set(_Row(self, event.payload))
+        elif event.kind in ('finished', 'stopped', 'fatal') and self.has_failure:
+            # The coordinator emits this after all workers finish, including any
+            # priority change from an initial timeout to an uncertain charge.
+            reason = event.payload.get('reason', '')
+            self.write(dict(event='batch_end', outcome=event.kind,
+                            reason=reason if reason in _reasons else 'unknown'))
         self.emit(event)
 
-    def write(self, row, worker, operation, outcome, **numbers):
+    def write(self, record):
+        record.update(schema=2, utc=datetime.now(timezone.utc).isoformat(timespec='milliseconds'))
         with self.lock:
-            if row in self.seen:
-                return
-            self.seen.add(row)
-            operation = operation if operation in _operations else 'unknown'
-            outcome = outcome if outcome in _outcomes else 'unclassified'
-            record = dict(utc=datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
-                          row=row, worker=worker, operation=operation, outcome=outcome)
-            record.update({key: value for key, value in numbers.items() if type(value) is int})
-            summary = f'Worker {worker}, row {row}: {operation} — {outcome}'
-            if 'http_status' in record:
-                summary += f" (HTTP {record['http_status']})"
+            self.has_failure = True
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 with self.path.open('a', encoding='utf-8') as target:
                     target.write(json.dumps(record) + '\n')
-                summary += f'. Failure report: {self.path}'
+                location = f'Failure report: {self.path}'
             except OSError:
-                summary += '. The diagnostic file could not be saved.'
-            self.emit(WorkerEvent('log', {'text': summary}))
+                location = 'The diagnostic file could not be saved.'
+        if record['event'] == 'failure' or record['outcome'] == 'recovered':
+            summary = (f"Worker {record['worker']}, row {record['row']}: "
+                       f"{record['operation']} — {record['outcome']}")
+            if 'http_status' in record:
+                summary += f" (HTTP {record['http_status']})"
+            self.emit(WorkerEvent('log', {'text': f'{summary}. {location}'}))
+        elif record['event'] == 'batch_end':
+            self.emit(WorkerEvent('log', {'text': location}))
 
 
 @contextmanager
@@ -70,6 +140,11 @@ def capture_failures(emit):
 def record_failure(operation, outcome, *, elapsed_ms=None, http_status=None, wait_limit_s=None):
     current = _current.get()
     if current is not None:
-        report, row, worker = current
-        report.write(row, worker, operation, outcome, elapsed_ms=elapsed_ms,
-                     http_status=http_status, wait_limit_s=wait_limit_s)
+        current.record(True, operation, outcome, elapsed_ms=elapsed_ms,
+                       http_status=http_status, wait_limit_s=wait_limit_s)
+
+
+def record_step(operation, outcome, *, elapsed_ms=None):
+    current = _current.get()
+    if current is not None:
+        current.record(False, operation, outcome, elapsed_ms=elapsed_ms)
