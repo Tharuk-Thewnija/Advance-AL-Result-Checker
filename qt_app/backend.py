@@ -58,6 +58,7 @@ class Bridge(QObject):
         self._diagnostics = ''
         prefs = load_preferences()
         self.source = Subjects(prefs['subjects'], self)
+        self._auto_subjects = prefs['auto_subjects']
         self.filtered = SubjectFilter(self.source, self)
         self.source.selectionChanged.connect(self.selectionChanged)
         self._fields = set(prefs['fields'])
@@ -65,7 +66,7 @@ class Bridge(QObject):
         self._path = self._folder = ''
         self._year = prefs['year']; self._timeout = str(prefs['timeout'])
         self._phase = 'idle'; self._stage = 'configure'
-        self._status = 'Choose a student workbook and your subjects.'
+        self._status = 'Choose a student workbook to get started.'
         self._current = 'No student in progress'
         self._counts = dict(total=0, processed=0, completed=0, skipped=0, failed=0)
         self._logs = deque(['Ready. Progress is saved locally; any NoneCAP key stays in memory only.'], maxlen=200)
@@ -134,18 +135,28 @@ class Bridge(QObject):
     examYear = _setting('_year', settingsChanged)
     captchaTimeout = _setting('_timeout', settingsChanged)
 
+    @Property(bool, notify=selectionChanged)
+    def autoSubjects(self):
+        return self._auto_subjects
+
+    @autoSubjects.setter
+    def autoSubjects(self, value):
+        if not self.running and value != self._auto_subjects:
+            self._auto_subjects = value
+            self.selectionChanged.emit()
+
     @Slot(str)
     def search(self, query):
         self.filtered.search(query)
 
     @Slot(str, bool)
     def selectSubject(self, subject_id, checked):
-        if not self.running:
+        if not self.running and not self.autoSubjects:
             self.source.select(subject_id, checked)
 
     @Slot()
     def clearSubjects(self):
-        if not self.running:
+        if not self.running and not self.autoSubjects:
             self.source.clear()
 
     @Slot(str, bool)
@@ -188,6 +199,7 @@ class Bridge(QObject):
     def _persist(self):
         try:
             save_preferences(dict(appearance=self.theme, subjects=[s.id for s in self.source.items if s.id in self.source.selected],
+                                  auto_subjects=self.autoSubjects,
                                   fields=[f for f in FIELDS if f in self._fields], year=self._year,
                                   timeout=int(self._timeout)))
         except (OSError, ValueError):
@@ -255,9 +267,11 @@ class Bridge(QObject):
                 timeout = int(self._timeout)
             except ValueError:
                 raise ValueError('Enter a positive integer CAPTCHA timeout.')
-            config = RunConfig(path, tuple(s.id for s in self.source.items if s.id in self.source.selected),
+            subject_ids = () if self.autoSubjects else tuple(s.id for s in self.source.items if s.id in self.source.selected)
+            config = RunConfig(path, subject_ids,
                                tuple(f for f in FIELDS if f in self._fields), self._year.strip(), timeout,
-                               Path(self._folder.strip()).resolve() if self._folder.strip() else path.parent)
+                               Path(self._folder.strip()).resolve() if self._folder.strip() else path.parent,
+                               auto_subjects=self.autoSubjects)
             validate_config(config)
         except (ValueError, OSError) as exc:
             self._status = str(exc); self.stateChanged.emit(); return

@@ -67,6 +67,20 @@ class ParallelTests(unittest.TestCase):
             self.assertTrue(all(r.values['subject:20']=='A' for r in store.results()))
         finally: store.close()
 
+    def test_parallel_workers_detect_subjects_without_manual_selection(self):
+        self.config = replace(self.config, subject_ids=(), auto_subjects=True)
+        self.run_collection()
+        store = CheckpointStore.open(self.book, self.config)
+        try:
+            rows = store.results()
+            self.assertEqual(len(rows), 4)
+            for row in rows:
+                self.assertEqual(row.values['Subject 2'], 'Business Studies')
+                self.assertEqual(row.values['Grade 2'], 'C')
+                self.assertIn('2 of 3', row.note)
+        finally:
+            store.close()
+
     def test_limit_pause_preserves_unsaved_rows_for_resume(self):
         def factory(worker):
             session=self.factory(worker)

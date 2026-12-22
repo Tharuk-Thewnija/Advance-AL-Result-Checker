@@ -25,7 +25,7 @@ class CheckpointMismatch(ValueError):
 def identity(workbook: InputWorkbook, config: RunConfig) -> dict:
     # The export folder may be changed without recollecting results.
     return dict(schema=1, content_hash=workbook.content_hash, sheet=workbook.sheet_name,
-                row_count=len(workbook.frame), subjects=list(config.subject_ids),
+                row_count=len(workbook.frame), subjects='auto' if config.auto_subjects else list(config.subject_ids),
                 fields=list(config.fields), year=config.exam_year, timeout=config.captcha_timeout,
                 catalogue=catalogue_metadata()['version'])
 

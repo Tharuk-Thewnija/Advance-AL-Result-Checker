@@ -7,7 +7,7 @@ from selenium.common.exceptions import TimeoutException, WebDriverException
 
 from al_results.excel_io import validate_rows
 from al_results.models import RowResult, WorkerEvent
-from al_results.parsing import parse_results
+from al_results.parsing import parse_card_result
 
 MAX_WORKERS = 5
 
@@ -39,10 +39,7 @@ def collect_parallel(config, workbook, store, emit, stop, skips, session_factory
                     try:
                         text = session.fetch(nic,config,stop,skips[number-1],lambda: emit(WorkerEvent('log',{
                             'text':f'Worker {number}, row {position+1}: MANUAL ACTION REQUIRED — complete CAPTCHA and submit in this Chrome window.'})))
-                        values = parse_results(text,config.subject_ids,config.fields)
-                        missing = [sid for sid in config.subject_ids if values.get(f'subject:{sid}') is None]
-                        result = RowResult(position,'Completed',values,
-                                           'Selected subject result not present: '+', '.join(missing) if missing else '')
+                        result = parse_card_result(position, text, config)
                     except core.SkipCurrentRow as exc:
                         note = str(exc) if isinstance(exc, core.SiteNoResults) else f'Skipped on worker {number}'
                         result = RowResult(position,'Skipped',{},note)

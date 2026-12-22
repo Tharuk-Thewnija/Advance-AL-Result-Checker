@@ -98,6 +98,35 @@ class WorkflowTests(unittest.TestCase):
     def start(self):
         self.bridge.startCollection(); self.pump()
 
+    def test_auto_subjects_follow_each_card_and_export_with_original_mode(self):
+        self.bridge.clearSubjects()
+        self.bridge.autoSubjects = True
+        self.bridge.selectField('Candidate Name', True)
+        cards = [CARD + 'Accounting B\nGeneral English S\nCommon General Test 75',
+                 'Name\nEXAMPLE B\nPhysics A\nChemistry C\nGeneral English B']
+        with patch.object(Browser, 'fetch', side_effect=cards):
+            self.start()
+        self.assertEqual(self.bridge.completed, 2)
+        self.bridge.autoSubjects = False
+        self.bridge.selectSubject('01', True)
+        self.start()
+        self.assertTrue(self.bridge.decisionMismatch)
+        self.bridge.decide('cancel')
+        self.bridge.exportResults(); self.pump()
+        output = pd.read_excel(self.bridge.lastOutput, keep_default_na=False)
+        self.assertEqual(output['Candidate Name'].tolist(), ['SAMPLE STUDENT', 'EXAMPLE B'])
+        self.assertEqual(output.loc[0, 'Subject 1':'Grade 3'].tolist(),
+                         ['Information & Communication Technology', 'A', 'Business Studies', 'C', 'Accounting', 'B'])
+        self.assertEqual(output.loc[1, 'Subject 1':'Grade 3'].tolist(),
+                         ['Physics', 'A', 'Chemistry', 'C', '', ''])
+        self.assertIn('2 of 3', output.loc[1, 'Scrape Notes'])
+        self.bridge.autoSubjects = True
+        self.start()
+        self.assertTrue(self.bridge.needsDecision)
+        self.assertFalse(self.bridge.decisionMismatch)
+        self.bridge.decide('resume'); self.pump()
+        self.assertEqual(Browser.calls, [])
+
     def test_selected_fields_export_and_input_is_unchanged(self):
         before = self.path.read_bytes()
         self.bridge.selectField('Candidate Name', True)
@@ -202,6 +231,8 @@ class WorkflowTests(unittest.TestCase):
         self.pump(lambda: bool(Browser.calls))
         self.bridge.examYear = '2024'
         self.assertEqual(self.bridge.examYear, '2025')
+        self.bridge.autoSubjects = True
+        self.assertFalse(self.bridge.autoSubjects)
         self.bridge.skipCurrent(); self.pump()
         self.assertEqual((self.bridge.completed, self.bridge.skipped), (1, 1))
         self.bridge.exportResults(); self.pump()

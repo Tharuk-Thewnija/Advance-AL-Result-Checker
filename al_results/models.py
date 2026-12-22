@@ -11,6 +11,7 @@ class RunConfig:
     exam_year: str
     captcha_timeout: int
     output_dir: Path
+    auto_subjects: bool = False
 
 
 @dataclass(frozen=True)

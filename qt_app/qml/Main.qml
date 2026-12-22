@@ -166,18 +166,31 @@ ApplicationWindow {
                                     ColumnLayout {
                                         Layout.fillWidth: true; spacing: 3
                                         Caption { text: "02  ·  SUBJECTS" }
-                                        Heading { text: "Filter target subjects" }
+                                        Heading { text: bridge.autoSubjects ? "Automatic selection" : "Manual selection" }
                                     }
                                     Rectangle {
+                                        visible: !bridge.autoSubjects
                                         implicitWidth: selectedLabel.implicitWidth + 20; implicitHeight: 27; radius: 12
                                         color: t.accentSoft; border.color: t.line
                                         Text { id: selectedLabel; anchors.centerIn: parent; text: bridge.selectedCount + " selected"; color: t.accentInk; font.pixelSize: 11; font.bold: true }
                                     }
-                                    ActionButton { theme: t; text: "Clear"; implicitHeight: 30; implicitWidth: 64; enabled: !bridge.running; onClicked: bridge.clearSubjects() }
+                                    ActionButton { theme: t; text: "Clear"; visible: !bridge.autoSubjects; implicitHeight: 30; implicitWidth: 64; enabled: !bridge.running; onClicked: bridge.clearSubjects() }
                                 }
-                                Hint { text: "Search by subject name or code" }
-                                Input { id: searchField; objectName: "subjectSearch"; theme: t; Layout.fillWidth: true; implicitHeight: 36; enabled: !bridge.running; onTextChanged: bridge.search(text) }
+                                SelectionBox {
+                                    objectName: "autoSubjects"; theme: t; Layout.fillWidth: true
+                                    text: "Automatically pick each student's 3 main subjects"
+                                    checked: bridge.autoSubjects; enabled: !bridge.running
+                                    onClicked: bridge.autoSubjects = checked
+                                }
+                                Hint {
+                                    Layout.fillWidth: true
+                                    text: bridge.autoSubjects
+                                        ? "Reads names and grades from each result card. Excludes General English and the Common General Test."
+                                        : "Search by subject name or code"
+                                }
+                                Input { id: searchField; objectName: "subjectSearch"; theme: t; visible: !bridge.autoSubjects; Layout.fillWidth: true; implicitHeight: 36; enabled: !bridge.running; onTextChanged: bridge.search(text) }
                                 Rectangle {
+                                    visible: !bridge.autoSubjects
                                     Layout.fillWidth: true; implicitHeight: 210; radius: 14; color: t.surface; border.color: t.line
                                     ListView {
                                         id: subjectList; objectName: "subjectList"

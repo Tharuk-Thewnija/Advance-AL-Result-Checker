@@ -2,6 +2,9 @@ from __future__ import annotations
 import re
 import pandas as pd
 
+from .models import RowResult, RunConfig
+from .subjects import AUTO_SUBJECT_COLUMNS, FIELDS, GENERAL_PAPER_IDS, load_subjects
+
 def normalize_spaces(value: str) -> str:
     return re.sub(r"\s+", " ", value or "").strip()
 
@@ -203,7 +206,6 @@ def find_subject_grade(lines: list[str], subject_name: str) -> str | None:
 
 
 def parse_legacy_results(text: str, subject_name: str) -> dict[str, str | None]:
-    from .subjects import load_subjects
     lines, _, subject_rows = _read_card(text, load_subjects())
 
     def field(*labels):
@@ -246,7 +248,7 @@ def _read_card(text, subjects):
         lines.append(line)
         previous = normalize_subject_key(line.strip(' :-'))
     matches = []
-    found = {}
+    graded_rows = {}
     subject_rows = set()
 
     def valid_grade(subject_id, value):
@@ -270,7 +272,7 @@ def _read_card(text, subjects):
         if len(parts) == 2:
             subject_id = aliases.get(normalize_subject_key(parts[0]))
             if subject_id and valid_grade(subject_id, parts[1]):
-                found[subject_id] = parts[1]
+                graded_rows[index] = (subject_id, parts[1])
                 subject_rows.add(index)
     # Handle each contiguous label group independently. Never attach the first
     # grade of an incomplete group to its last subject.
@@ -287,25 +289,56 @@ def _read_card(text, subjects):
             grades = group_grades(group, grade_start)
         subject_rows.update(index for index, _ in group)
         if grades is not None:
-            found.update((sid, grade) for (_, sid), grade in zip(group, grades))
+            for (index, sid), grade in zip(group, grades):
+                graded_rows[index] = (sid, grade)
         cursor = end
+    # Inline grades and grouped grades are read in different passes.
+    found = dict(graded_rows[index] for index in sorted(graded_rows))
     return lines, found, subject_rows
+
+
+def _field_values(lines, subject_rows, fields):
+    labels = {'Candidate Name': ('Candidate Name', 'Name'), 'School': ('School Name', 'School'),
+              'Z-Score': ('Z-Score', 'Z Score'), 'Subject Stream': ('Subject Stream', 'Stream')}
+    return {field: find_labeled_value(lines, *labels.get(field, (field,)), subject_rows=subject_rows)
+            for field in fields}
 
 
 def parse_results(text: str, subject_ids: tuple[str, ...] | str,
                   fields: tuple[str, ...] = ()) -> dict[str, str | None]:
     if isinstance(subject_ids, str):
         return parse_legacy_results(text, subject_ids)
-    from .subjects import load_subjects, FIELDS
     subjects = load_subjects()
     if set(subject_ids) - {s.id for s in subjects} or set(fields) - set(FIELDS):
         raise ValueError('Unknown subject or output field')
     lines, found, subject_rows = _read_card(text, subjects)
     result = {f'subject:{sid}': found.get(sid) for sid in subject_ids}
-    labels = {'Candidate Name': ('Candidate Name', 'Name'), 'School': ('School Name', 'School'),
-              'Z-Score': ('Z-Score', 'Z Score'), 'Subject Stream': ('Subject Stream', 'Stream')}
-    result.update({field: find_labeled_value(lines, *labels.get(field, (field,)), subject_rows=subject_rows)
-                   for field in fields})
+    result.update(_field_values(lines, subject_rows, fields))
     return result
+
+
+def parse_card_result(position: int, text: str, config: RunConfig) -> RowResult:
+    """Read one student's card without changing the selections for other rows."""
+    if not config.auto_subjects:
+        values = parse_results(text, config.subject_ids, config.fields)
+        missing = [sid for sid in config.subject_ids if values[f'subject:{sid}'] is None]
+        note = 'Selected subject result not present: ' + ', '.join(missing) if missing else ''
+        return RowResult(position, 'Completed', values, note)
+
+    subjects = load_subjects()
+    lines, found, subject_rows = _read_card(text, subjects)
+    names = {subject.id: subject.name for subject in subjects}
+    main = [(names[sid], grade) for sid, grade in found.items() if sid not in GENERAL_PAPER_IDS]
+    values = _field_values(lines, subject_rows, config.fields)
+    for (subject_key, grade_key), (name, grade) in zip(AUTO_SUBJECT_COLUMNS, main):
+        values[subject_key] = name
+        values[grade_key] = grade
+
+    note = ''
+    if len(main) < len(AUTO_SUBJECT_COLUMNS):
+        note = f'Detected {len(main)} of 3 main subject results. Check the result card.'
+    elif len(main) > len(AUTO_SUBJECT_COLUMNS):
+        note = f'Detected {len(main)} main subject results. Saved the first 3 in card order.'
+    return RowResult(position, 'Completed', values, note)
 
 

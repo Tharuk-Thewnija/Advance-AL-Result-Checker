@@ -11,7 +11,7 @@ from openpyxl import Workbook, load_workbook as read_xlsx
 
 from .models import InputWorkbook, RunConfig, RowResult
 from .parsing import normalize_nic, is_valid_nic
-from .subjects import load_subjects
+from .subjects import AUTO_SUBJECT_COLUMNS, load_subjects
 
 
 def _used_rows(source):
@@ -86,8 +86,11 @@ def validate_rows(workbook: InputWorkbook) -> list[tuple[int, str, str | None]]:
 
 
 def output_columns(workbook: InputWorkbook, config: RunConfig) -> dict[str, str]:
-    subjects = {s.id: s for s in load_subjects()}
-    desired = {f'subject:{sid}': f'{subjects[sid].name} Result' for sid in config.subject_ids}
+    if config.auto_subjects:
+        desired = {name: name for pair in AUTO_SUBJECT_COLUMNS for name in pair}
+    else:
+        subjects = {s.id: s for s in load_subjects()}
+        desired = {f'subject:{sid}': f'{subjects[sid].name} Result' for sid in config.subject_ids}
     desired.update({field: field for field in config.fields})
     desired.update({'status': 'Scrape Status', 'note': 'Scrape Notes'})
     used = set(workbook.frame.columns)

@@ -31,6 +31,16 @@ class ViewTests(unittest.TestCase):
                 search = window.findChild(QObject, 'subjectSearch')
                 search.setProperty('text', '20'); app.processEvents()
                 self.assertEqual(bridge.filtered.rowCount(), 1)
+                auto = window.findChild(QObject, 'autoSubjects')
+                self.assertFalse(auto.property('checked'))
+                QMetaObject.invokeMethod(auto, 'click'); app.processEvents()
+                self.assertTrue(bridge.autoSubjects)
+                self.assertFalse(search.property('visible'))
+                self.assertFalse(window.findChild(QObject, 'subjectList').property('visible'))
+                self.assertEqual(bridge.captchaMode, 'Manual')
+                QMetaObject.invokeMethod(auto, 'click'); app.processEvents()
+                self.assertTrue(search.property('visible'))
+                self.assertEqual(bridge.source.selected, {'20'})
                 bridge.selectField('Candidate Name', True); app.processEvents()
                 def visual_item(item, name):
                     if item.objectName() == name:

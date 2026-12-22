@@ -1,10 +1,39 @@
 import unittest
+from pathlib import Path
+from al_results.models import RunConfig
 from al_results.subjects import load_subjects, search_subjects
-from al_results.parsing import parse_results
+from al_results.parsing import parse_card_result, parse_results
 from tests.test_parsing import CARD
 
 
 class SubjectTests(unittest.TestCase):
+    def auto_result(self, text):
+        config = RunConfig(Path('students.xlsx'), (), ('Subject Stream',), '2025', 180,
+                           Path('.'), auto_subjects=True)
+        return parse_card_result(0, text, config)
+
+    def test_auto_uses_card_order_across_layouts_and_skips_general_papers(self):
+        result = self.auto_result('Medium\nEnglish\nSubject Stream\nEngineering Technology\n'
+                                  '13 General English A\n(20) ICT\n01 Physics\nC\nAB\n'
+                                  '12 Common General Test 70\n02 Chemistry B')
+        self.assertEqual(result.values, {
+            'Subject Stream': 'Engineering Technology',
+            'Subject 1': 'Information & Communication Technology', 'Grade 1': 'C',
+            'Subject 2': 'Physics', 'Grade 2': 'AB',
+            'Subject 3': 'Chemistry', 'Grade 3': 'B',
+        })
+        self.assertEqual(result.note, '')
+
+    def test_auto_reports_missing_and_extra_results_without_guessing_grades(self):
+        incomplete = self.auto_result('Physics\nChemistry\nA\nGeneral English B\nEnglish C')
+        self.assertIn('1 of 3', incomplete.note)
+        self.assertEqual(incomplete.values['Subject 1'], 'English')
+        self.assertEqual(incomplete.values['Grade 1'], 'C')
+        self.assertIsNone(incomplete.values.get('Subject 2'))
+        extra = self.auto_result('ICT A\nPhysics B\nChemistry S\nBiology C')
+        self.assertIn('first 3', extra.note)
+        self.assertNotIn('Biology', extra.values.values())
+
     def test_selection_and_exact_matching(self):
         self.assertEqual(parse_results(CARD, ('20',), ()), {'subject:20': 'A'})
         result = parse_results(CARD, ('20', '32'), ())

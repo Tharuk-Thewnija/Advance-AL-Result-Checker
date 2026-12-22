@@ -49,7 +49,15 @@ The retired Tkinter UI and comparison prototype are recoverable from Git tag
    blank NICs are marked skipped; duplicate students remain separate rows.
    **NIC is the only required column.** A one-column sheet is enough. Names, class
    labels and other columns are optional and are retained in the export.
-2. Search and select subjects by name, alias or code. ICT is selected initially.
+2. Under **Subjects**, tick **Automatically pick each student's 3 main subjects**
+   to read the subjects and grades from each student's result card. This works
+   with either CAPTCHA setting. Excel shows three pairs of columns from
+   **Subject 1** and **Grade 1** through **Subject 3** and **Grade 3**, in card
+   order. General English and the Common General Test are excluded. If fewer
+   than three pairs are recognized, unused cells stay blank. If more than three
+   are recognized, the first three are saved. Check **Scrape Notes** in either case.
+   Leave the box unticked for manual selection (the default). Search by name,
+   alias or code. ICT is selected initially. Switching back restores your choices.
    Optional fields are Candidate Name, Index Number, District Rank, Island Rank,
    Z-Score and Subject Stream. Missing results stay blank with an explanatory note.
 3. Set the exam year. Advanced settings provides the CAPTCHA timeout and output

@@ -13,11 +13,13 @@ def preferences_path() -> Path:
 
 
 def _clean(value: dict) -> dict:
-    defaults = {'appearance': 'System', 'subjects': ['20'], 'fields': [], 'year': '2025', 'timeout': 180}
+    defaults = {'appearance': 'System', 'subjects': ['20'], 'auto_subjects': False,
+                'fields': [], 'year': '2025', 'timeout': 180}
     if not isinstance(value, dict):
         return defaults
     if value.get('appearance') in ('Light', 'Dark', 'System'):
         defaults['appearance'] = value['appearance']
+    defaults['auto_subjects'] = value.get('auto_subjects') is True
     ids = {subject.id for subject in load_subjects()}
     for key, allowed in [('subjects', ids), ('fields', set(FIELDS))]:
         choices = value.get(key)
@@ -52,7 +54,7 @@ def save_preferences(preferences: dict) -> None:
 
 
 def validate_config(config: RunConfig) -> None:
-    if not config.subject_ids:
+    if not config.auto_subjects and not config.subject_ids:
         raise ValueError('Select at least one subject.')
     if set(config.subject_ids) - {s.id for s in load_subjects()}:
         raise ValueError('Unknown subject selection.')

@@ -45,6 +45,21 @@ class MockTests(unittest.TestCase):
         original = self.path.read_bytes()
         self.assertEqual(generate_workbook(self.root / 'mock', 1500).read_bytes(), original)
 
+    def test_auto_mock_varies_subjects_and_reports_incomplete_cards(self):
+        from dataclasses import replace
+        self.prepare(23)
+        self.config = replace(self.config, subject_ids=(), auto_subjects=True)
+        self.collect()
+        store = CheckpointStore.open(self.book, self.config)
+        try:
+            results = store.results()
+            self.assertEqual(results[0].values['Subject 3'], 'Combined Mathematics')
+            self.assertEqual(results[1].values['Subject 2'], 'Business Studies')
+            self.assertEqual(results[1].note, '')
+            self.assertIn('2 of 3', results[-1].note)
+        finally:
+            store.close()
+
     def test_1500_rows_export_has_exact_outcomes_and_missing_subjects(self):
         self.prepare(); self.collect()
         reader = CheckpointStore.open(self.book, self.config)

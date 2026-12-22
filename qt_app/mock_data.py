@@ -8,7 +8,7 @@ from openpyxl import Workbook
 from al_results.collector import check_controls, SkipCurrentRow, StopRequested
 from al_results.excel_io import load_workbook, publish_export
 from al_results.models import RowResult, WorkerEvent
-from al_results.parsing import parse_results
+from al_results.parsing import parse_card_result
 from al_results.subjects import load_subjects
 
 MARKER = 'FICTIONAL MOCK DATA V1'
@@ -111,10 +111,11 @@ class MockCollector:
                     elif number % 97 == 0:
                         result = RowResult(position, 'Error', {}, 'Simulated timeout (no request was made)')
                     else:
-                        values = parse_results(synthetic_card(number, config.subject_ids), config.subject_ids, config.fields)
-                        missing = [sid for sid in config.subject_ids if values[f'subject:{sid}'] is None]
-                        note = 'Mock selected subject missing: ' + ', '.join(missing) if missing else ''
-                        result = RowResult(position, 'Completed', values, note)
+                        subjects = config.subject_ids
+                        if config.auto_subjects:
+                            main = ('01', '02', '10') if number % 2 else ('20', '32', '33')
+                            subjects = (*main, '12', '13')
+                        result = parse_card_result(position, synthetic_card(number, subjects), config)
                 except SkipCurrentRow:
                     result = RowResult(position, 'Skipped', {}, 'Mock student skipped by user')
                 store.save(result)

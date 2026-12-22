@@ -7,6 +7,17 @@ from al_results.models import RunConfig
 
 
 class SettingsTests(unittest.TestCase):
+    def test_auto_subjects_preference_keeps_manual_choices(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'settings.json'
+            with patch('al_results.settings.preferences_path', return_value=path):
+                self.assertFalse(load_preferences()['auto_subjects'])
+                save_preferences({'auto_subjects': True, 'subjects': ['01', '02']})
+                self.assertTrue(load_preferences()['auto_subjects'])
+                self.assertEqual(load_preferences()['subjects'], ['01', '02'])
+                path.write_text('{"auto_subjects": "false"}')
+                self.assertFalse(load_preferences()['auto_subjects'])
+
     def test_removed_fields_do_not_discard_supported_saved_selections(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'preferences.json'

@@ -40,3 +40,6 @@ def search_subjects(query: str) -> tuple[Subject, ...]:
 
 FIELDS = ('Candidate Name', 'Index Number',
           'District Rank', 'Island Rank', 'Z-Score', 'Subject Stream')
+
+AUTO_SUBJECT_COLUMNS = (('Subject 1', 'Grade 1'), ('Subject 2', 'Grade 2'), ('Subject 3', 'Grade 3'))
+GENERAL_PAPER_IDS = frozenset({'12', '13'})  # Common General Test and General English

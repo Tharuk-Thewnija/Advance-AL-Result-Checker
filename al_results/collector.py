@@ -208,7 +208,7 @@ class BrowserSession:
 def collect(config, workbook, store, emit, stop_event, skip_event):
     """Own browser and store on this worker thread; terminal events follow cleanup."""
     from .models import RowResult, WorkerEvent
-    from .parsing import parse_results
+    from .parsing import parse_card_result
     from .excel_io import validate_rows
     browser = None
     terminal = 'finished'
@@ -236,10 +236,7 @@ def collect(config, workbook, store, emit, stop_event, skip_event):
                     text = browser.fetch(nic, config, stop_event, skip_event,
                                          lambda: emit(WorkerEvent('log', {'text':
                                              f'Row {position + 1}: complete CAPTCHA in Chrome and submit, or choose Skip current.'})))
-                    values = parse_results(text, config.subject_ids, config.fields)
-                    missing = [sid for sid in config.subject_ids if values.get(f'subject:{sid}') is None]
-                    note = 'Selected subject result not present: ' + ', '.join(missing) if missing else ''
-                    result = RowResult(position, 'Completed', values, note)
+                    result = parse_card_result(position, text, config)
                 except SkipCurrentRow as exc:
                     result = RowResult(position, 'Skipped', {}, str(exc))
                 except TimeoutException:
