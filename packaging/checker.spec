@@ -13,8 +13,6 @@ os.environ['PATH'] = os.pathsep.join(map(str, [Path(sys.base_prefix), Path(sys.b
 data = collect_data_files('selenium')
 data += [(str(root / 'LICENSE'), '.')]
 data += [(str(root / 'al_results' / 'data' / 'subjects.json'), 'al_results/data')]
-data += [(str(root / 'al_results' / 'collector.py'), 'al_results')]
-data += [(str(path), 'al_results/nonecap') for path in (root/'al_results'/'nonecap').glob('*.js')]
 data += [(str(root / 'qt_app' / 'qml'), 'qt_app/qml'),
          (str(root / 'packaging' / 'app.ico'), 'packaging'),
          (str(root / 'packaging' / 'licenses'), 'third_party_licenses'),

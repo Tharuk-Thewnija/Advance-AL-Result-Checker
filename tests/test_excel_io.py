@@ -9,6 +9,45 @@ from al_results.models import RunConfig, RowResult
 
 
 class ExcelTests(unittest.TestCase):
+    def test_export_types_use_result_keys_and_preserve_identifiers_and_input_columns(self):
+        from openpyxl import load_workbook as open_excel
+        from dataclasses import replace
+        book = load_workbook(self.path)
+        book.frame['District Rank'] = 'original'
+        config = replace(self.config, fields=('Index Number', 'District Rank', 'Island Rank', 'Z-Score'))
+        rows = [RowResult(0, 'Completed', {'Index Number': '0001234', 'District Rank': '20',
+                                         'Island Rank': '1,234', 'Z-Score': '-0.4321', 'subject:20': 'A'}),
+                RowResult(1, 'Completed', {'Z-Score': '0.0000', 'District Rank': '-', 'Island Rank': None})]
+        output = open_excel(export_results(book, config, rows))
+        self.addCleanup(output.close)
+        sheet = output.active
+        first = {h.value: c for h, c in zip(sheet[1], sheet[2])}
+        second = {h.value: c for h, c in zip(sheet[1], sheet[3])}
+        self.assertEqual(second['NIC'].value, '200000000001')
+        self.assertEqual(first['Index Number'].value, '0001234')
+        self.assertEqual(first['District Rank'].value, 'original')
+        self.assertEqual(first['Results District Rank'].value, 20)
+        self.assertEqual(first['Island Rank'].value, 1234)
+        self.assertEqual(first['Z-Score'].value, -0.4321)
+        self.assertEqual(second['Z-Score'].value, 0)
+        self.assertEqual(first['Z-Score'].number_format, '0.0000')
+        self.assertEqual(second['Z-Score'].number_format, '0.0000')
+        self.assertEqual(second['District Rank'].value, 'original')
+        self.assertEqual(second['Results District Rank'].value, '-')
+        self.assertIsNone(second['Island Rank'].value)
+        self.assertEqual(first['Results Information & Communication Technology Result (2)'].data_type, 's')
+
+    def test_uncalculated_nic_formula_is_not_silently_dropped(self):
+        from openpyxl import Workbook
+        excel = Workbook()
+        excel.active.append(['NIC'])
+        excel.active.append(['900000000V'])
+        excel.active.append(['=TEXT(123,"000000000000")'])
+        excel.save(self.path)
+        excel.close()
+        with self.assertRaisesRegex(ValueError, r'NIC.*3'):
+            load_workbook(self.path)
+
     def test_ragged_streaming_sheet_preserves_all_columns_and_rows(self):
         from openpyxl import Workbook
         workbook = Workbook(write_only=True)

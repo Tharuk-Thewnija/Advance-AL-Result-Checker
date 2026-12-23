@@ -13,6 +13,7 @@ try {
     & $pythonPath -m PyInstaller --noconfirm --clean packaging/checker.spec
     if ($LASTEXITCODE) { throw 'PyInstaller build failed.' }
     Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination (Join-Path $projectRoot 'dist/ALResultsCollector/LICENSE.txt') -Force
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'Template.xlsx') -Destination (Join-Path $projectRoot 'dist/ALResultsCollector/Template.xlsx') -Force
     $appVersion = (& $pythonPath -c 'from al_results import __version__; print(__version__)').Trim()
     & $pythonPath packaging/create_portable.py --folder (Join-Path $projectRoot 'dist/ALResultsCollector') --output (Join-Path $projectRoot "dist/ALResultsCollector-$appVersion-portable.zip")
     if ($LASTEXITCODE) { throw 'Portable ZIP creation or verification failed.' }

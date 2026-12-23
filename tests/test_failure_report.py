@@ -11,13 +11,14 @@ import threading
 import time
 import unittest
 import urllib.error
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from al_results.failure_report import capture_failures, record_failure
+from al_results.failure_report import capture_failures, record_failure, record_result_error
 from al_results.models import WorkerEvent
 from al_results.nonecap.budget import Budget
 from al_results.nonecap.client import Client, ServiceError
 from al_results.nonecap.solver import Solver
+from al_results.result_error import result_error_details
 
 
 class FailureReportTests(unittest.TestCase):
@@ -38,6 +39,74 @@ class FailureReportTests(unittest.TestCase):
         for sensitive in (self.key, 'private-nic', 'private-body', 'private-url', 'solve_private', 'private-token'):
             self.assertNotIn(sensitive, raw)
         return [json.loads(line) for line in raw.splitlines()]
+
+    def test_result_error_fields_and_plain_text_keep_the_server_wording(self):
+        message = 'Sorry for the inconvenience, Please try again!'
+        for key in ('errMsge', 'errMsg', 'error', 'message', 'errorMessage', 'detail'):
+            with self.subTest(key=key):
+                raw = json.dumps({key: message}).encode()
+                self.assertEqual(result_error_details(raw), ('json', {key: message}))
+        self.assertEqual(result_error_details(message.encode()), ('text', {'text': message}))
+        self.assertEqual(result_error_details(json.dumps(message).encode()), ('json', {'text': message}))
+        self.assertEqual(result_error_details(b'Sorry for the inconvenience,Please\r\ntry again.'),
+                         ('text', {'text': 'Sorry for the inconvenience,Please try again.'}))
+        self.assertEqual(result_error_details(b'{"error":"NO_RESULTS_FOUND"}'),
+                         ('json', {'error': 'NO_RESULTS_FOUND'}))
+        raw = json.dumps({'error': {'message': 'Not Found', 'path': 'private-url'},
+                          'message': message, 'errMsg': ''}).encode()
+        self.assertEqual(result_error_details(raw), ('json', {'message': message, 'error.message': 'Not Found'}))
+
+    def test_result_messages_redact_echoed_private_values_and_bound_output(self):
+        raw = json.dumps({
+            'message': 'No results found for NIC 900000000V Alice Sample\n200000000001 '
+                       + self.key + ' https://example.test/?nic=private-nic&token=private-token',
+            'error': {'description': 'Please try again. ' * 100},
+            'studentInfo': [{'value': 'private-body'}], 'name': 'Alice Sample',
+            'subjectResults': [{'subjectResult': 'Physics B'}],
+        }).encode()
+        with capture_failures(self.events.append) as emit:
+            emit(WorkerEvent('current', {'position': 24, 'worker': 4}))
+            detail = record_result_error('unavailable', raw, http_status=404, elapsed_ms=231)
+        failure, = self.rows()
+        self.assertEqual(failure['api_messages']['message'], 'No results found for NIC [redacted]')
+        self.assertLessEqual(len(failure['api_messages']['error.description']), 200)
+        self.assertEqual(failure['elapsed_ms'], 231)
+        self.assertIn('Row 25', detail)
+        visible = detail + str(self.events) + str(failure)
+        for private in ('900000000V', '200000000001', 'Alice', 'Sample', 'Physics', 'example.test',
+                        self.key, 'private-nic', 'private-body', 'private-token'):
+            self.assertNotIn(private, visible)
+
+    def test_public_lookup_labels_are_visible_but_identifiers_stay_private(self):
+        raw = b'{"errMsge":"Invalid Index/NIC Number. Please check your N.I.C. number and try again."}'
+        self.assertEqual(result_error_details(raw)[1], json.loads(raw))
+        raw = b'{"errMsge":"Invalid Index/200000000001 Number. NIC/900000000V"}'
+        self.assertEqual(result_error_details(raw)[1]['errMsge'], 'Invalid [redacted] Number. [redacted]')
+
+    def test_404_without_message_never_invents_a_site_notice(self):
+        for raw, expected in [(b' ', 'empty'), (b'<html>private-body</html>', 'html'),
+                              (b'{"message":"private-body', 'invalid_json'), (b'\xff\x00', 'unreadable'),
+                              (b'{"name":"private-body","error":true}', 'json')]:
+            with self.subTest(expected=expected):
+                self.assertEqual(result_error_details(raw), (expected, {}))
+                detail = record_result_error('unavailable', raw, http_status=404, elapsed_ms=250)
+                self.assertIn('HTTP 404', detail)
+                self.assertNotIn('private-body', detail)
+                self.assertNotIn('Sorry', detail)
+
+    def test_simultaneous_result_errors_keep_their_own_row_and_message(self):
+        messages = ('No results found', 'Invalid NIC', 'Not Found', 'Please try again', 'Service unavailable')
+        barrier = threading.Barrier(5)
+        with capture_failures(self.events.append) as emit:
+            def worker(n):
+                emit(WorkerEvent('current', {'position': 24+n, 'worker': n+1}))
+                barrier.wait(timeout=5)
+                raw = json.dumps({'message': messages[n]}).encode()
+                record_result_error('unavailable', raw, http_status=404, elapsed_ms=210)
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                list(pool.map(worker, range(5)))
+        self.assertCountEqual([(r['worker'], r['row'], r['api_messages']['message']) for r in self.rows()],
+                              [(n+1, n+25, text) for n, text in enumerate(messages)])
 
     def test_five_workers_keep_each_error_in_its_own_row(self):
         with capture_failures(self.events.append) as emit, patch('urllib.request.build_opener') as opener:
@@ -178,28 +247,12 @@ class FailureReportTests(unittest.TestCase):
     def test_source_workflow_reports_five_simultaneous_failures_and_keeps_rows_pending(self):
         import pandas as pd
         from PySide6.QtWidgets import QApplication
-        from al_results.nonecap.collector import private_core
         from qt_app.backend import Bridge
 
         app = QApplication.instance() or QApplication([])
         book = self.root / 'fictional.xlsx'
         pd.DataFrame({'NIC': [f'00000000{i:04}' for i in range(100)]}).to_excel(book, index=False)
         bridge = Bridge()
-        core = private_core()
-        class OfflineSession:
-            def __init__(self):
-                self.driver = Mock()
-                self.driver.execute_script.return_value = {'sitekey': 'offline'}
-
-            def fetch(self, nic, config, stop, skip, ready):
-                ready()
-                raise AssertionError('Continued after the connection failure')
-
-            def close(self):
-                pass
-
-        core.BrowserSession = OfflineSession
-        bridge._collector.core_factory = lambda: core
         bridge.filePath = str(book)
         bridge.outputFolder = str(self.root)
         bridge.captchaMode = 'Automatic'
@@ -224,6 +277,7 @@ class FailureReportTests(unittest.TestCase):
                 self.assertFalse(bridge.running, bridge.status)
                 self.assertEqual(opener.return_value.open.call_count, 5)
             self.assertEqual((bridge.total, bridge.processed, bridge.failed), (100, 0, 0))
+            self.assertEqual(bridge.progressState, 'Paused')
             self.assertIn('Failure report:', bridge.logText)
             *rows, end = self.rows()
             self.assertEqual(end.get('reason'), 'service_connection')

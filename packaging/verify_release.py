@@ -30,8 +30,8 @@ def verify(executable, output):
     licence=(Path(__file__).resolve().parents[1]/'LICENSE').read_bytes()
     assert (payload / 'LICENSE').read_bytes()==licence
     assert (relocated / 'LICENSE.txt').read_bytes()==licence
-    assert (payload / 'al_results/collector.py').is_file()
-    assert (payload / 'al_results/nonecap/browser_hook.js').is_file()
+    assert (relocated / 'Template.xlsx').read_bytes() == (Path(__file__).resolve().parents[1] / 'Template.xlsx').read_bytes()
+    assert (payload / 'qt_app/qml/CollectionProgress.qml').is_file()
     subprocess.run([str(manager), '--version'], env=env, cwd=working, check=True, timeout=20)
     startup = output / 'startup.json'
     subprocess.run([str(exe), '--smoke-test', '--report', str(startup)], env=env, cwd=working, check=True, timeout=45)
@@ -45,16 +45,13 @@ def verify(executable, output):
     mock_report = output / 'mock.json'
     subprocess.run([str(exe), '--verify-mock', '--report', str(mock_report)], env=env, cwd=working, check=True, timeout=150)
     mock = json.loads(mock_report.read_text())
-    assert mock['counts'] == {'total': 1500, 'processed': 1500, 'completed': 1455, 'skipped': 30, 'failed': 15}
+    assert mock['counts'] == {'total': 1500, 'processed': 1500, 'completed': 1455,
+                              'review': 0, 'skipped': 30, 'failed': 15}
     assert mock['checks'].startswith('passed:')
     assert Path(mock['last_export']).is_file()
-    automatic_report=output/'nonecap-local.json'
-    subprocess.run([str(exe),'--verify-nonecap','--report',str(automatic_report)],env=env,cwd=working,check=True,timeout=180)
-    automatic=json.loads(automatic_report.read_text())
-    assert automatic['checks']=='passed' and automatic['completed']==2 and automatic['same_job_receipt_rechecks']==1
     summary = dict(version=data['version'], startup='passed', graphics_api=data['graphics_api'],
                    relocated_exe=str(exe), browser='passed', browser_version=browser['browser_version'],
-                   mock='passed', counts=mock['counts'],automatic='passed',automatic_details=automatic,
+                   mock='passed', counts=mock['counts'],
                    mit_license='included in app folder and runtime payload')
     (output / 'verification.json').write_text(json.dumps(summary, indent=2) + '\n')
     print(json.dumps(summary, indent=2))

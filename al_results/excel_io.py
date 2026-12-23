@@ -3,6 +3,7 @@ import hashlib
 from io import BytesIO
 import os
 from pathlib import Path
+import re
 import tempfile
 from datetime import datetime
 from uuid import uuid4
@@ -25,6 +26,23 @@ def _used_rows(source):
             rows.extend([()] * (position - len(rows)))
             rows.append(tuple(row[:width]))
     return rows
+
+
+def _check_nic_formulas(data, rows, column):
+    # data_only hides even trailing formula rows when the producer hasn't
+    # saved their calculated values. Never evaluate input formulas here.
+    book = read_xlsx(BytesIO(data), read_only=True, data_only=False, keep_links=False)
+    try:
+        sheet = book.worksheets[0]
+        sheet.reset_dimensions()
+        for index, row in enumerate(sheet.iter_rows()):
+            if index == 0 or column >= len(row) or row[column].data_type != 'f':
+                continue
+            if index >= len(rows) or column >= len(rows[index]) or rows[index][column] in (None, ''):
+                raise ValueError(f'NIC formula in Excel row {index + 1} has no saved value. '
+                                 'Recalculate and save the workbook in Excel or paste NICs as values.')
+    finally:
+        book.close()
 
 
 def load_workbook(path: Path) -> InputWorkbook:
@@ -70,6 +88,8 @@ def load_workbook(path: Path) -> InputWorkbook:
     headers = rows[0] + (None,) * (width - len(rows[0]))
     if headers.count('NIC') != 1:
         raise ValueError("The first worksheet must contain exactly one column named 'NIC'.")
+    if path.suffix.lower() == '.xlsx':
+        _check_nic_formulas(data, rows, headers.index('NIC'))
     data_rows = (row + (None,) * (width - len(row)) for row in rows[1:])
     frame = pd.DataFrame(data_rows, columns=pd.Index(headers, dtype=object), dtype=object)
     if frame.empty:
@@ -125,16 +145,35 @@ def export_results(workbook: InputWorkbook, config: RunConfig, results: list[Row
     sheet = excel.create_sheet('Results')
     from openpyxl.cell import WriteOnlyCell
 
-    def append(values):
+    keys = [None] * len(workbook.frame.columns) + list(columns)
+    keys[workbook.frame.columns.get_loc('NIC')] = 'NIC'
+
+    def append(values, *, header=False):
         cells = []
-        for value in values:
-            cell = WriteOnlyCell(sheet, value=None if pd.isna(value) else value)
+        for key, value in zip(keys, values, strict=True):
+            number_format = None
+            if pd.isna(value):
+                value = None
+            elif not header and key in ('NIC', 'Index Number'):
+                value = str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+                number_format = '@'
+            elif not header and key in ('District Rank', 'Island Rank', 'Z-Score'):
+                raw = str(value).strip()
+                if key == 'Z-Score' and re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)', raw):
+                    value = float(raw)
+                    number_format = '0.0000'
+                elif key != 'Z-Score' and re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)', raw):
+                    value = int(raw.replace(',', ''))
+                    number_format = '0'
+            cell = WriteOnlyCell(sheet, value=value)
             if isinstance(value, str):
                 cell.data_type = 's'  # Preserve literal strings, including those starting '='.
+            if number_format:
+                cell.number_format = number_format
             cells.append(cell)
         sheet.append(cells)
 
-    append([*workbook.frame.columns, *columns.values()])
+    append([*workbook.frame.columns, *columns.values()], header=True)
     for position, values in enumerate(workbook.frame.itertuples(index=False, name=None)):
         result = by_position.get(position)
         extras = dict(result.values) if result else {}

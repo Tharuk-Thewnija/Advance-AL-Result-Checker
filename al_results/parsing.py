@@ -37,6 +37,11 @@ def is_valid_nic(nic: str) -> bool:
     return bool(re.fullmatch(r"(?:\d{9}[VX]|\d{12})", nic))
 
 
+def matches_year(value, expected: str) -> bool:
+    """Allow labels such as '2025 (After Rescrutiny)' but never an ambiguous year."""
+    return re.findall(r'(?<!\d)[0-9]{4}(?!\d)', str(value)) == [expected]
+
+
 def normalize_lines(text: str) -> list[str]:
     return [normalize_spaces(line) for line in text.splitlines() if normalize_spaces(line)]
 
@@ -70,143 +75,26 @@ def find_labeled_value(lines: list[str], *labels: str, subject_rows=()) -> str |
     return None
 
 
-GRADE_TOKEN_PATTERN = re.compile(r"^(?:[A-Z]{1,3}[+-]?|\d{1,4})$")
-NON_SUBJECT_KEYS = {
-    normalize_subject_key("Examination"),
-    normalize_subject_key("Year"),
-    normalize_subject_key("Name"),
-    normalize_subject_key("Candidate Name"),
-    normalize_subject_key("Index Number"),
-    normalize_subject_key("NIC Number"),
-    normalize_subject_key("District Rank"),
-    normalize_subject_key("Island Rank"),
-    normalize_subject_key("Z-Score"),
-    normalize_subject_key("Z Score"),
-    normalize_subject_key("Subject Stream"),
-    normalize_subject_key("School"),
-    normalize_subject_key("School Name"),
-    normalize_subject_key("District"),
-    normalize_subject_key("Medium"),
-    normalize_subject_key("G.C.E.(A/L) EXAMINATION"),
-}
-
-
-def extract_grade(candidate: str) -> str | None:
-    tokens = normalize_spaces(candidate).strip(" :-").split()
-    if not tokens:
-        return None
-
-    if GRADE_TOKEN_PATTERN.fullmatch(tokens[0]):
-        return tokens[0]
-    if GRADE_TOKEN_PATTERN.fullmatch(tokens[-1]):
-        return tokens[-1]
-    return None
-
-
-def strip_embedded_grade(candidate: str) -> str:
-    tokens = normalize_spaces(candidate).strip(" :-").split()
-    if not tokens:
-        return ""
-
-    if GRADE_TOKEN_PATTERN.fullmatch(tokens[0]):
-        tokens = tokens[1:]
-    if tokens and GRADE_TOKEN_PATTERN.fullmatch(tokens[-1]):
-        tokens = tokens[:-1]
-    return " ".join(tokens).strip()
-
-
-def is_probable_subject_line(candidate: str) -> bool:
-    cleaned = normalize_spaces(candidate)
-    if not cleaned:
-        return False
-
-    if extract_grade(cleaned) == cleaned:
-        return False
-
-    key = normalize_subject_key(strip_embedded_grade(cleaned))
-    if not key or key in NON_SUBJECT_KEYS:
-        return False
-
-    if re.fullmatch(r"[\d.\-]+", cleaned):
-        return False
-
-    return bool(re.search(r"[A-Z]", key))
+def _subject_aliases(subjects):
+    return {normalize_subject_key(label): subject.id
+            for subject in subjects for label in (subject.name, *subject.aliases)}
 
 
 def extract_subject_results(lines: list[str]) -> dict[str, str]:
-    subject_results: dict[str, str] = {}
-    anchor_index = -1
-
-    for index, line in enumerate(lines):
-        if normalize_subject_key(line).startswith(normalize_subject_key("Subject Stream")):
-            anchor_index = index
-
-    search_lines = lines[anchor_index + 1 :] if anchor_index >= 0 else lines
-
-    index = 0
-    while index < len(search_lines):
-        current_line = search_lines[index]
-        current_grade = extract_grade(current_line)
-
-        if is_probable_subject_line(current_line):
-            subject_text = strip_embedded_grade(current_line)
-            subject_key = normalize_subject_key(subject_text)
-
-            if current_grade and subject_key:
-                subject_results[subject_key] = current_grade
-                index += 1
-                continue
-
-            if index + 1 < len(search_lines):
-                next_line = search_lines[index + 1]
-                next_grade = extract_grade(next_line)
-                if next_grade and not is_probable_subject_line(next_line):
-                    subject_results[subject_key] = next_grade
-                    index += 2
-                    continue
-
-        index += 1
-
-    if subject_results:
-        return subject_results
-
-    subject_candidates: list[str] = []
-    grade_candidates: list[str] = []
-
-    for line in search_lines:
-        if is_probable_subject_line(line):
-            subject_candidates.append(strip_embedded_grade(line))
-            continue
-
-        grade = extract_grade(line)
-        if grade:
-            grade_candidates.append(grade)
-
-    if subject_candidates and grade_candidates:
-        for subject_text, grade in zip(subject_candidates, grade_candidates):
-            subject_key = normalize_subject_key(subject_text)
-            if subject_key:
-                subject_results[subject_key] = grade
-
-    return subject_results
+    subjects = load_subjects()
+    _, found, _, _ = _read_card('\n'.join(lines), subjects)
+    return {normalize_subject_key(s.name): found[s.id] for s in subjects if s.id in found}
 
 
 def find_subject_grade(lines: list[str], subject_name: str) -> str | None:
-    subject_key = normalize_subject_key(subject_name)
-    subject_results = extract_subject_results(lines)
-
-    if subject_key in subject_results:
-        return subject_results[subject_key]
-
-    for found_subject_key, grade in subject_results.items():
-        if subject_key in found_subject_key or found_subject_key in subject_key:
-            return grade
-
-    return None
+    subjects = load_subjects()
+    _, found, _, _ = _read_card('\n'.join(lines), subjects)
+    return found.get(_subject_aliases(subjects).get(normalize_subject_key(subject_name)))
 
 
 def parse_legacy_results(text: str, subject_name: str) -> dict[str, str | None]:
-    lines, _, subject_rows = _read_card(text, load_subjects())
+    subjects = load_subjects()
+    lines, found, subject_rows, _ = _read_card(text, subjects)
 
     def field(*labels):
         return find_labeled_value(lines, *labels, subject_rows=subject_rows)
@@ -221,16 +109,14 @@ def parse_legacy_results(text: str, subject_name: str) -> dict[str, str | None]:
         "Island Rank": field("Island Rank"),
         "Z-Score": field("Z-Score", "Z Score"),
         "Subject Stream": field("Subject Stream", "Stream"),
-        "Selected Subject Result": find_subject_grade(lines, subject_name),
+        "Selected Subject Result": found.get(_subject_aliases(subjects).get(normalize_subject_key(subject_name))),
         "Raw Results Block": text.strip(),
     }
 
 
 def _read_card(text, subjects):
-    aliases = {}
-    for subject in subjects:
-        for label in (subject.name, *subject.aliases):
-            aliases[normalize_subject_key(label)] = subject.id
+    aliases = _subject_aliases(subjects)
+    issues = []
     # A text field can legitimately contain a subject name (e.g. Medium / English).
     text_labels = {'CANDIDATE NAME', 'NAME', 'SCHOOL NAME', 'SCHOOL', 'DISTRICT', 'MEDIUM',
                    'SUBJECT STREAM', 'STREAM', 'EXAMINATION'}
@@ -257,7 +143,13 @@ def _read_card(text, subjects):
         return subject_id == '12' and bool(re.fullmatch(r'\d{1,3}', value)) and int(value) <= 100
 
     def group_grades(group, start):
-        grades = lines[start:start + len(group)]
+        # An extra grade means a label was lost, e.g. an unknown paper
+        # between two known ones. Never assign the head of a longer grade run.
+        after = start + len(group)
+        if after < len(lines) and (valid_grade('12', lines[after]) or
+                                   re.fullmatch(r'[A-Z]|[-*?–—]+|N/?A', lines[after], re.I)):
+            return None
+        grades = lines[start:after]
         if len(grades) == len(group) and all(valid_grade(sid, grade) for (_, sid), grade in zip(group, grades)):
             return grades
         return None
@@ -277,24 +169,46 @@ def _read_card(text, subjects):
     # Handle each contiguous label group independently. Never attach the first
     # grade of an incomplete group to its last subject.
     cursor = 0
+    unresolved_start = None
     while cursor < len(matches):
         end = cursor + 1
         while end < len(matches) and matches[end][0] == matches[end - 1][0] + 1:
             end += 1
         group = matches[cursor:end]
         grade_start = group[-1][0] + 1
-        grades = group_grades(group, grade_start)
-        if grades is None and group[0][0] in metadata_candidates:
+        if group[0][0] in metadata_candidates:
             group = group[1:]
-            grades = group_grades(group, grade_start)
+        if not group:
+            cursor = end
+            continue
+        # A broken chain of names may be a single list with an unfamiliar
+        # label in the middle. Its trailing names cannot claim the first marks.
+        if unresolved_start is not None and any(
+                i in graded_rows or valid_grade('12', lines[i])
+                for i in range(unresolved_start, group[0][0])):
+            unresolved_start = None
+        grades = group_grades(group, grade_start) if unresolved_start is None else None
         subject_rows.update(index for index, _ in group)
         if grades is not None:
             for (index, sid), grade in zip(group, grades):
                 graded_rows[index] = (sid, grade)
+        else:
+            issues.append('Ambiguous or missing grades for ' + ', '.join(sid for _, sid in group) + '.')
+            unresolved_start = grade_start
         cursor = end
     # Inline grades and grouped grades are read in different passes.
-    found = dict(graded_rows[index] for index in sorted(graded_rows))
-    return lines, found, subject_rows
+    found = {}
+    conflicts = set()
+    for index in sorted(graded_rows):
+        sid, grade = graded_rows[index]
+        if sid in found and found[sid].upper() != grade.upper():
+            conflicts.add(sid)
+        else:
+            found[sid] = grade
+    for sid in sorted(conflicts):
+        del found[sid]
+        issues.append(f'Conflicting grades for subject {sid}. Grade omitted.')
+    return lines, found, subject_rows, issues
 
 
 def _field_values(lines, subject_rows, fields):
@@ -311,34 +225,51 @@ def parse_results(text: str, subject_ids: tuple[str, ...] | str,
     subjects = load_subjects()
     if set(subject_ids) - {s.id for s in subjects} or set(fields) - set(FIELDS):
         raise ValueError('Unknown subject or output field')
-    lines, found, subject_rows = _read_card(text, subjects)
+    lines, found, subject_rows, _ = _read_card(text, subjects)
     result = {f'subject:{sid}': found.get(sid) for sid in subject_ids}
     result.update(_field_values(lines, subject_rows, fields))
     return result
 
 
-def parse_card_result(position: int, text: str, config: RunConfig) -> RowResult:
+def parse_card_result(position: int, text: str, config: RunConfig, *, expected_nic=None) -> RowResult:
     """Read one student's card without changing the selections for other rows."""
-    if not config.auto_subjects:
-        values = parse_results(text, config.subject_ids, config.fields)
-        missing = [sid for sid in config.subject_ids if values[f'subject:{sid}'] is None]
-        note = 'Selected subject result not present: ' + ', '.join(missing) if missing else ''
-        return RowResult(position, 'Completed', values, note)
-
     subjects = load_subjects()
-    lines, found, subject_rows = _read_card(text, subjects)
+    lines, found, subject_rows, issues = _read_card(text, subjects)
+    if expected_nic is not None:
+        nic = find_labeled_value(lines, 'NIC Number', 'NIC No.', 'NIC No', 'NIC', subject_rows=subject_rows)
+        year = find_labeled_value(lines, 'Year', 'Exam Year', 'Examination Year', subject_rows=subject_rows)
+        if nic and normalize_nic(nic) != normalize_nic(expected_nic):
+            return RowResult(position, 'Error', {}, 'Result NIC does not match the requested NIC.')
+        if year and not matches_year(year, config.exam_year):
+            return RowResult(position, 'Error', {}, 'Result year does not match the requested year.')
+        if not nic:
+            issues.append('NIC not returned. Verify the student before using these results.')
+        if not year:
+            issues.append('Exam year not returned. Verify the result card.')
     names = {subject.id: subject.name for subject in subjects}
     main = [(names[sid], grade) for sid, grade in found.items() if sid not in GENERAL_PAPER_IDS]
     values = _field_values(lines, subject_rows, config.fields)
-    for (subject_key, grade_key), (name, grade) in zip(AUTO_SUBJECT_COLUMNS, main):
-        values[subject_key] = name
-        values[grade_key] = grade
+    notes = []
+    absent_fields = [key for key, value in values.items() if not value]
+    if absent_fields:
+        notes.append('Fields not provided: ' + ', '.join(absent_fields) + '.')
 
-    note = ''
+    if config.auto_subjects:
+        for (subject_key, grade_key), (name, grade) in zip(AUTO_SUBJECT_COLUMNS, main):
+            values[subject_key] = name
+            values[grade_key] = grade
+    else:
+        values.update({f'subject:{sid}': found.get(sid) for sid in config.subject_ids})
+        missing = [sid for sid in config.subject_ids if sid not in found]
+        if missing:
+            notes.append('Selected subject result not present: ' + ', '.join(missing) + '.')
+
     if len(main) < len(AUTO_SUBJECT_COLUMNS):
-        note = f'Detected {len(main)} of 3 main subject results. Check the result card.'
+        issues.append(f'Detected {len(main)} of 3 main subject results. Check the result card.')
     elif len(main) > len(AUTO_SUBJECT_COLUMNS):
-        note = f'Detected {len(main)} main subject results. Saved the first 3 in card order.'
-    return RowResult(position, 'Completed', values, note)
+        detail = ' Saved the first 3 in card order.' if config.auto_subjects else ''
+        issues.append(f'Detected {len(main)} main subject results.' + detail)
+    status = 'Error' if not found else 'Review' if issues else 'Completed'
+    return RowResult(position, status, values, ' '.join(issues + notes))
 
 

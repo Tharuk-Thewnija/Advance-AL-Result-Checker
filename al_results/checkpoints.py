@@ -1,11 +1,10 @@
 """One resumable run, saved transactionally in per-user application data."""
-from dataclasses import asdict
 import json
 import os
 from pathlib import Path
 import sqlite3
 
-from .models import InputWorkbook, RunConfig, RowResult
+from .models import InputWorkbook, RunConfig, RowResult, STATUS_COUNTS
 from .subjects import catalogue_metadata
 
 
@@ -82,7 +81,7 @@ class CheckpointStore:
     def save(self, result: RowResult) -> None:
         if not 0 <= result.position < self.metadata['row_count']:
             raise ValueError('Result position is outside the input workbook')
-        if result.status not in ('Completed', 'Skipped', 'Error'):
+        if result.status not in STATUS_COUNTS:
             raise ValueError('Invalid result status')
         encoded = json.dumps(result.values, ensure_ascii=False)
         with self.connection:

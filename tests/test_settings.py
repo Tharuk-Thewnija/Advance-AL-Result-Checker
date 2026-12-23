@@ -7,6 +7,10 @@ from al_results.models import RunConfig
 
 
 class SettingsTests(unittest.TestCase):
+    def test_partial_exam_year_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'year'):
+            validate_config(RunConfig(Path(__file__), ('01',), (), '25', 60, Path('.')))
+
     def test_auto_subjects_preference_keeps_manual_choices(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'settings.json'

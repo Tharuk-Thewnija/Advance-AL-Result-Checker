@@ -3,6 +3,18 @@ from pathlib import Path
 import pandas as pd
 
 
+STATUS_COUNTS = {'Completed': 'completed', 'Review': 'review', 'Skipped': 'skipped', 'Error': 'failed'}
+
+
+def collection_counts(total, results=()):
+    counts = dict.fromkeys(STATUS_COUNTS.values(), 0)
+    counts.update(total=total, processed=0)
+    for row in results:
+        counts['processed'] += 1
+        counts[STATUS_COUNTS[row.status]] += 1
+    return counts
+
+
 @dataclass(frozen=True)
 class RunConfig:
     input_path: Path
@@ -12,6 +24,8 @@ class RunConfig:
     captcha_timeout: int
     output_dir: Path
     auto_subjects: bool = False
+    # An explicit, one-run choice. It never changes the checkpoint identity.
+    retry_statuses: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

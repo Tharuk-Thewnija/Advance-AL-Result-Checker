@@ -13,7 +13,12 @@ class EventBuffer:
 
     def put(self, event: WorkerEvent) -> None:
         with self._lock:
-            if event.kind in ('current', 'progress'):
+            if event.kind in ('current', 'worker_stage'):
+                number = event.payload.get('worker')
+                if event.kind == 'current':
+                    self._latest.pop(('worker_stage', number), None)
+                self._latest[(event.kind, number)] = event
+            elif event.kind == 'progress':
                 self._latest[event.kind] = event
             elif event.kind == 'log':
                 self._logs.append(event)

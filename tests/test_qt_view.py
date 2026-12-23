@@ -12,6 +12,90 @@ from qt_app.main import load_ui
 
 
 class ViewTests(unittest.TestCase):
+    def test_progress_geometry_and_activity_during_first_lookup(self):
+        import time
+        import threading
+        from openpyxl import Workbook
+        from PySide6.QtCore import QObject
+        from al_results.models import WorkerEvent
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'LOCALAPPDATA': directory}):
+            path = Path(directory) / 'sample.xlsx'
+            book = Workbook()
+            book.active.append(['NIC'])
+            book.active.append(['900000000V'])
+            book.active.append(['900000001V'])
+            book.save(path)
+            book.close()
+            save, finish = threading.Event(), threading.Event()
+
+            def collect(config, workbook, store, emit, stop, skip):
+                store.close()
+                save.wait(5)
+                counts = dict(total=2, processed=1, completed=1, review=0, skipped=0, failed=0)
+                emit(WorkerEvent('progress', counts))
+                finish.wait(5)
+                emit(WorkerEvent('stopped', dict(counts, reason='billing_unconfirmed')))
+
+            def wait_for(condition):
+                until = time.monotonic() + 5
+                while not condition() and time.monotonic() < until:
+                    app.processEvents()
+                    time.sleep(.01)
+                self.assertTrue(condition())
+
+            def items(parent):
+                for child in parent.childItems():
+                    yield child
+                    yield from items(child)
+
+            bridge = Bridge(collector=collect)
+            bridge.filePath = str(path)
+            engine, window = load_ui(bridge)
+            try:
+                for width, height in [(1020, 750), (1600, 950)]:
+                    window.resize(width, height)
+                    app.processEvents()
+                    tiles = [item for item in items(window.contentItem()) if item.objectName() == 'outcomeTile']
+                    self.assertEqual(len(tiles), 4)
+                    self.assertLessEqual(max(t.width() for t in tiles) - min(t.width() for t in tiles), 1)
+                    for tile in tiles:
+                        for name in ('outcomeLabel', 'outcomeCount'):
+                            item = tile.findChild(QQuickItem, name)
+                            middle = item.mapToItem(tile, item.width()/2, item.height()/2)
+                            self.assertAlmostEqual(middle.x(), tile.width()/2, delta=1)
+                progress = window.findChild(QObject, 'collectionProgress')
+                motion = window.findChild(QObject, 'activitySweep')
+                self.assertFalse(motion.property('visible'))
+                bridge.startCollection()
+                wait_for(lambda: bridge.collecting)
+                self.assertEqual(progress.property('value'), 0)
+                start = motion.property('x')
+                wait_for(lambda: motion.property('visible') and motion.property('x') != start)
+                save.set()
+                wait_for(lambda: progress.property('value') == .5)
+                bridge.creditUpdate.emit({'performance': '1 worker · 1 row · 3.0s'})
+                finish.set()
+                wait_for(lambda: not bridge.running)
+                self.assertFalse(motion.property('visible'))
+                self.assertEqual(progress.property('value'), .5)
+                retry = window.findChild(QQuickItem, 'retryPendingManually')
+                for height in (750, 820, 880):
+                    window.resize(1020, height)
+                    for _ in range(4):
+                        app.processEvents()
+                        time.sleep(.02)
+                    self.assertTrue(retry.isVisible())
+                    self.assertLess(retry.mapToItem(window.contentItem(), 0, retry.height()).y(), height - 85)
+            finally:
+                save.set()
+                finish.set()
+                wait_for(lambda: not bridge.running)
+                window.close()
+                bridge.timer.stop()
+                engine.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
     def test_real_view_settings_and_search_bindings(self):
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'LOCALAPPDATA': directory}):

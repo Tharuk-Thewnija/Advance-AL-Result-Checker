@@ -1,5 +1,5 @@
 #ifndef AppVersion
-#define AppVersion "0.4.2"
+#define AppVersion "5.0"
 #endif
 [Setup]
 #ifdef InstallTest
@@ -20,6 +20,7 @@ DefaultGroupName=A-L Results Collector
 OutputBaseFilename=ALResultsCollector-Setup-{#AppVersion}
 #endif
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
 OutputDir=..\dist\installer
 DisableDirPage=no
 ArchitecturesAllowed=x64compatible

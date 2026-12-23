@@ -13,7 +13,7 @@ from al_results.failure_report import record_failure, record_step
 
 BASE = 'https://api.nonecap.com'
 FORM_URL = 'https://www.doenets.lk/examresults'
-REQUEST_TIMEOUT = 5
+REQUEST_TIMEOUT = 30
 MESSAGES = {
     'unauthorized': 'NoneCAP rejected the API key.',
     'insufficient_credits': 'NoneCAP credits or daily allowance are exhausted.',
@@ -63,6 +63,8 @@ def network_outcome(error):
 
 
 class Client:
+    page_url = FORM_URL
+
     def __init__(self, key, *, transport=None):
         key = key.strip()
         if not re.fullmatch(r'nc_live_[A-Za-z0-9_-]{32}', key):
@@ -126,7 +128,7 @@ class Client:
             UUID(sitekey)
         except (ValueError, TypeError, AttributeError):
             raise ServiceError('validation_error') from None
-        body = dict(type='hcaptcha_enterprise' if rqdata or enterprise else 'hcaptcha', sitekey=sitekey, url=FORM_URL)
+        body = dict(type='hcaptcha_enterprise' if rqdata or enterprise else 'hcaptcha', sitekey=sitekey, url=self.page_url)
         if rqdata: body['rqdata'] = rqdata
         if user_agent: body['user_agent'] = user_agent
         return self._request('POST', '/v1/solves', body, operation='solve creation')

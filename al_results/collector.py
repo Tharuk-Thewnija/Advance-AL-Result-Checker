@@ -8,7 +8,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.select import Select
 from selenium.webdriver.support.ui import WebDriverWait
-from .parsing import normalize_spaces
+from .parsing import extract_subject_results, normalize_spaces
 
 RESULTS_PAGE_URL = "https://www.doenets.lk/examresults"
 SITE_NOTICE_TEXT = 'sorry for the inconvenience, please try again'
@@ -147,6 +147,8 @@ def wait_for_results_or_skip(
     skip_event: threading.Event,
 ) -> str:
     deadline = time.perf_counter() + timeout_seconds
+    previous = None
+    stable_since = 0
 
     while time.perf_counter() < deadline:
         if stop_event.is_set():
@@ -161,8 +163,15 @@ def wait_for_results_or_skip(
             for card in driver.find_elements(By.CSS_SELECTOR, ".card.border-info.watermark"):
                 if card.is_displayed():
                     text = card.text
-                    if text.strip():
-                        return text
+                    if text.strip() and extract_subject_results(text.splitlines()):
+                        now = time.perf_counter()
+                        if previous != text:
+                            previous, stable_since = text, now
+                        elif now - stable_since >= .4:
+                            return text
+                        break
+            else:
+                previous = None
         except StaleElementReferenceException:
             pass  # The page replaced the card while its contents were loading.
         stop_event.wait(min(.2, max(0, deadline - time.perf_counter())))
@@ -207,28 +216,25 @@ class BrowserSession:
 
 def collect(config, workbook, store, emit, stop_event, skip_event):
     """Own browser and store on this worker thread; terminal events follow cleanup."""
-    from .models import RowResult, WorkerEvent
+    from .batch import CollectionPlan
+    from .models import RowResult, WorkerEvent, collection_counts
     from .parsing import parse_card_result
-    from .excel_io import validate_rows
     browser = None
     terminal = 'finished'
     reason = ''
     error = ''
-    counts = {'total': len(workbook.frame), 'processed': 0, 'completed': 0, 'skipped': 0, 'failed': 0}
-    status_keys = {'Completed': 'completed', 'Skipped': 'skipped', 'Error': 'failed'}
+    counts = collection_counts(len(workbook.frame))
     try:
-        for result in store.results():
-            counts['processed'] += 1
-            counts[status_keys[result.status]] += 1
-        pending = set(store.pending_positions())
-        for position, nic, validation_error in validate_rows(workbook):
-            if position not in pending:
-                continue
+        plan = CollectionPlan(workbook, store, config.retry_statuses)
+        counts = plan.counts
+        saved_rows = 0
+        for job in plan.jobs:
+            position, nic = job.position, job.nic
             check_controls(stop_event)
             skip_event.clear()
-            emit(WorkerEvent('current', {'position': position, 'nic': nic}))
-            if validation_error:
-                result = RowResult(position, 'Skipped', {}, validation_error)
+            emit(WorkerEvent('current', {'position': position, 'nic': nic, 'copies': len(job.positions)}))
+            if job.local:
+                result = job.local
             else:
                 if browser is None:
                     browser = BrowserSession()
@@ -236,17 +242,20 @@ def collect(config, workbook, store, emit, stop_event, skip_event):
                     text = browser.fetch(nic, config, stop_event, skip_event,
                                          lambda: emit(WorkerEvent('log', {'text':
                                              f'Row {position + 1}: complete CAPTCHA in Chrome and submit, or choose Skip current.'})))
-                    result = parse_card_result(position, text, config)
+                    result = parse_card_result(position, text, config, expected_nic=nic)
+                except SiteNoResults as exc:
+                    # The manual site says to try again. This is not proof
+                    # that the student has no result.
+                    result = RowResult(position, 'Error', {}, str(exc))
                 except SkipCurrentRow as exc:
                     result = RowResult(position, 'Skipped', {}, str(exc))
                 except TimeoutException:
                     check_controls(stop_event)
                     result = RowResult(position, 'Error', {}, 'Timed out waiting for submitted results')
             # If this fails, abort rather than telling the GUI the row was saved.
-            store.save(result)
-            counts['processed'] += 1
-            counts[status_keys[result.status]] += 1
-            emit(WorkerEvent('progress', dict(counts)))
+            plan.save(job, result)
+            saved_rows += len(job.positions)
+            emit(WorkerEvent('progress', dict(counts, run_saved=saved_rows)))
             emit(WorkerEvent('log', {'text': f'Row {position + 1}: {result.status}' + (f' — {result.note}' if result.note else '')}))
     except StopRequested:
         terminal = 'stopped'

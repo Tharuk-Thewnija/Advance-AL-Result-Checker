@@ -1,6 +1,7 @@
 """Small, validated preferences. Student data is never stored here."""
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 from .checkpoints import app_data_dir
@@ -27,7 +28,7 @@ def _clean(value: dict) -> dict:
             supported = list(dict.fromkeys(x for x in choices if x in allowed))
             if supported or not choices or key == 'fields':
                 defaults[key] = supported
-    if isinstance(value.get('year'), str) and value['year'].isdigit():
+    if isinstance(value.get('year'), str) and re.fullmatch(r'[0-9]{4}', value['year']):
         defaults['year'] = value['year']
     if type(value.get('timeout')) is int and value['timeout'] > 0:
         defaults['timeout'] = value['timeout']
@@ -60,8 +61,8 @@ def validate_config(config: RunConfig) -> None:
         raise ValueError('Unknown subject selection.')
     if set(config.fields) - set(FIELDS):
         raise ValueError('Unknown output field selection.')
-    if not config.exam_year.isdigit():
-        raise ValueError('Enter a numeric examination year.')
+    if not re.fullmatch(r'[0-9]{4}', config.exam_year):
+        raise ValueError('Enter a four-digit examination year.')
     if config.captcha_timeout <= 0:
         raise ValueError('CAPTCHA timeout must be greater than zero.')
     if not config.input_path.is_file():

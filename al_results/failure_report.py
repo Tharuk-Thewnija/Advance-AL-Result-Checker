@@ -11,20 +11,22 @@ from uuid import uuid4
 
 from .checkpoints import app_data_dir
 from .models import WorkerEvent
+from .result_error import format_result_error, result_error_details
 
 
 _current = ContextVar('failure_report_row', default=None)
 _operations = {'balance check', 'solve creation', 'solve status check', 'cancellation',
-               'verification', 'result wait', 'billing'}
+               'verification', 'result wait', 'results API', 'billing'}
 _outcomes = {'timeout', 'dns_error', 'tls_error', 'connection_reset', 'connection_refused',
              'incomplete_response', 'network_error', 'http_error', 'invalid_json', 'invalid_shape',
              'response_read_limit', 'invalid_response', 'solve_timeout', 'solve_failed', 'expired',
              'failed', 'cancelled', 'result_timeout', 'billing_unconfirmed', 'browser_error',
              'unauthorized', 'rate_limited', 'insufficient_credits', 'key_credit_limit_exceeded',
-             'validation_error', 'widget_unavailable', 'token_not_applied', 'submit_unavailable'}
+             'validation_error', 'widget_unavailable', 'token_not_applied', 'submit_unavailable',
+             'unavailable', 'captcha'}
 _steps = {'ok', 'retry', 'recovered', 'solve_received', 'result_visible',
           'cancelled', 'solved', 'expired', 'failed'}
-_reasons = {'', 'automatic_limit', 'automatic_timeout', 'submission_timeout',
+_reasons = {'', 'automatic_limit', 'automatic_timeout', 'submission_timeout', 'result_response',
             'service_connection', 'billing_unconfirmed', 'browser_closed'}
 
 
@@ -65,7 +67,7 @@ class _Row:
         self.recent = deque(maxlen=6)
         self.affected = False
 
-    def record(self, failure, operation, outcome, **numbers):
+    def record(self, failure, operation, outcome, *, result_details=None, **numbers):
         operation = operation if operation in _operations else 'unknown'
         if outcome not in (_outcomes if failure else _steps):
             outcome = 'unclassified'
@@ -74,6 +76,8 @@ class _Row:
         for key in ('elapsed_ms', 'http_status', 'wait_limit_s'):
             if type(numbers.get(key)) is int:
                 record[key] = numbers[key]
+        if result_details is not None:
+            record['response_type'], record['api_messages'] = result_details
         if not failure and (not self.affected or outcome == 'ok'):
             self.recent.append(record)
             return
@@ -122,6 +126,8 @@ class _BatchReport:
                        f"{record['operation']} — {record['outcome']}")
             if 'http_status' in record:
                 summary += f" (HTTP {record['http_status']})"
+            if 'response_type' in record:
+                summary += ' · ' + format_result_error(record['response_type'], record['api_messages'])
             self.emit(WorkerEvent('log', {'text': f'{summary}. {location}'}))
         elif record['event'] == 'batch_end':
             self.emit(WorkerEvent('log', {'text': location}))
@@ -142,6 +148,17 @@ def record_failure(operation, outcome, *, elapsed_ms=None, http_status=None, wai
     if current is not None:
         current.record(True, operation, outcome, elapsed_ms=elapsed_ms,
                        http_status=http_status, wait_limit_s=wait_limit_s)
+
+
+def record_result_error(outcome, raw, *, http_status, elapsed_ms):
+    """Report every affected worker, even if another worker already paused the batch."""
+    details = result_error_details(raw)
+    current = _current.get()
+    if current is not None:
+        current.record(True, 'results API', outcome, http_status=http_status,
+                       elapsed_ms=elapsed_ms, result_details=details)
+    row = f'Row {current.number} · ' if current else ''
+    return f'{row}Results API (HTTP {http_status}) · {format_result_error(*details)}'
 
 
 def record_step(operation, outcome, *, elapsed_ms=None):

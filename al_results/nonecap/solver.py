@@ -75,7 +75,7 @@ class Solver:
             raise ServiceError('insufficient_credits')
         self.controls(stop, skip)
         self.budget.reserve()
-        self.update(status='Requesting one automatic solve…')
+        self.update(stage='verifying', status='Waiting for verification…')
         job, terminal = None, False
         try:
             reply = self.client.create(widget['sitekey'], rqdata=widget.get('rqdata', ''),
@@ -100,7 +100,7 @@ class Solver:
                     if reply['status'] != 'solved' or not isinstance(token, str) or not 0 < len(token) <= 65536:
                         raise ServiceError('solve_failed')
                     record_step('verification', 'solve_received', elapsed_ms=round((time.monotonic() - started) * 1000))
-                    self.update(status='Automatic solve received; submitting the form…')
+                    self.update(stage='results', status='Fetching results…')
                     self.solution_meta = {name: reply.get(name) for name in ('resp_key', 'user_agent')
                                           if isinstance(reply.get(name), str)}
                     return token
@@ -114,7 +114,7 @@ class Solver:
                 if retrying_status_timeout:
                     record_step(operation, 'retry')
                     retry_started = time.monotonic()
-                    self.update(status='NoneCAP status check timed out. Checking the same solve again…')
+                    self.update(stage='retrying', status='NoneCAP status check timed out. Checking the same solve again…')
                 try:
                     reply = self.client.get(job)
                 except ServiceError as exc:
@@ -124,6 +124,7 @@ class Solver:
                 else:
                     if retrying_status_timeout:
                         record_step(operation, 'recovered', elapsed_ms=round((time.monotonic() - retry_started) * 1000))
+                        self.update(stage='verifying', status='Waiting for verification…')
                     retrying_status_timeout = False
         except (Interrupted, ServiceError, LimitReached) as exc:
             if isinstance(exc, ServiceError):

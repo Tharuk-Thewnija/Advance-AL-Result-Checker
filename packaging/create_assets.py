@@ -30,7 +30,8 @@ def main():
         images.append(png); offset += len(png)
     header = struct.pack('<HHH', 0, 1, len(sizes))
     (folder / 'app.ico').write_bytes(header + b''.join(entries) + b''.join(images))
-    version = tuple(int(x) for x in __version__.split('.')) + (0,)
+    parts = tuple(int(x) for x in __version__.split('.'))
+    version = parts + (0,) * (4 - len(parts))
     resource = f'''VSVersionInfo(
   ffi=FixedFileInfo(filevers={version}, prodvers={version}, mask=0x3f,
                    flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)),

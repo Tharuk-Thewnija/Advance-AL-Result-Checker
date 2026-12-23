@@ -7,6 +7,56 @@ from tests.test_parsing import CARD
 
 
 class SubjectTests(unittest.TestCase):
+    def test_unknown_first_subject_and_placeholder_grade_do_not_shift_results(self):
+        text = 'Unlisted paper\nPhysics\nChemistry\nA\nB\n-'
+        self.assertEqual(parse_results(text, ('01', '02')), {'subject:01': None, 'subject:02': None})
+
+    def test_partial_group_cannot_borrow_a_grade_across_an_unknown_label(self):
+        for grades in ('A\n-\nC', 'A', 'A\nX\nC'):
+            with self.subTest(grades=grades):
+                result = parse_results('Physics\nUnlisted\nChemistry\n' + grades, ('02',))
+                self.assertIsNone(result['subject:02'])
+
+    def test_subject_named_stream_cannot_absorb_an_extra_grade(self):
+        result = self.auto_result('Subject Stream\nEngineering Technology\nPhysics\nChemistry\nA\nB\nC')
+        self.assertNotEqual(result.status, 'Completed')
+        self.assertEqual(result.values['Subject Stream'], 'Engineering Technology')
+        self.assertNotIn('Grade 1', result.values)
+
+    def test_unknown_label_in_a_group_cannot_shift_grades(self):
+        config = RunConfig(Path('in.xlsx'), ('02',), (), '2025', 60, Path('.'))
+        text = 'Physics\nUnlisted paper\nChemistry\nA\nB\nC'
+        row = parse_card_result(0, text, config)
+        self.assertIsNone(row.values['subject:02'])
+        self.assertNotEqual(row.status, 'Completed')
+        self.assertIsNone(parse_results(text, 'Chemistry')['Selected Subject Result'])
+        known = self.auto_result('Physics\nCombined Maths\nChemistry\nA\nB\nC')
+        self.assertEqual(known.status, 'Completed')
+        self.assertEqual([known.values[f'Grade {i}'] for i in (1, 2, 3)], ['A', 'B', 'C'])
+
+    def test_conflicting_aliases_never_overwrite_grades(self):
+        text = 'ICT A\nChemistry C\nInformation and Communication Technology F\nPhysics S'
+        self.assertIsNone(parse_results(text, ('20',))['subject:20'])
+        row = self.auto_result(text)
+        self.assertEqual(row.status, 'Review')
+        self.assertIn('conflict', row.note.lower())
+        self.assertNotIn('F', row.values.values())
+        self.assertNotIn('A', row.values.values())
+        self.assertEqual(self.auto_result(text.replace('Technology F', 'Technology A')).status,
+                         'Completed')
+
+    def test_empty_partial_and_genuinely_unselected_cards_are_distinct(self):
+        self.assertEqual(self.auto_result('Name: Loading').status, 'Error')
+        self.assertEqual(self.auto_result('Physics A\nChemistry B').status, 'Review')
+        self.assertEqual(self.auto_result('Physics A\nChemistry B\nBiology C\nICT A').status, 'Review')
+        config = RunConfig(Path('in.xlsx'), ('20',), ('Z-Score',), '2025', 60, Path('.'))
+        self.assertEqual(parse_card_result(0, 'ICT A', config).status, 'Review')
+        absent = parse_card_result(0, 'Physics A\nChemistry B\nBiology S', config)
+        self.assertEqual(absent.status, 'Completed')
+        self.assertIsNone(absent.values['subject:20'])
+        self.assertIn('20', absent.note)
+        self.assertIn('Z-Score', absent.note)
+
     def auto_result(self, text):
         config = RunConfig(Path('students.xlsx'), (), ('Subject Stream',), '2025', 180,
                            Path('.'), auto_subjects=True)

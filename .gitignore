@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 .superpowers/
+/docs/superpowers/
 build/
 dist/
 *.sqlite3

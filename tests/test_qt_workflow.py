@@ -38,13 +38,303 @@ class Browser:
             raise StopRequested()
         if self.stop_after and len(self.calls) >= self.stop_after:
             stop.set()
-        return CARD
+        return f'NIC Number: {nic}\n' + CARD.replace('2025', config.exam_year) + 'Accounting B\n'
 
     def close(self):
         pass
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_invalid_number_404s_are_saved_skips_and_other_rows_continue(self):
+        import json
+        from types import SimpleNamespace
+        from al_results.nonecap.direct import DirectSession
+
+        local_invalid = {1, 6, 12, 13, 19, 22, 39, 42, 54, 60, 72}
+        nics = ['invalid' if i in local_invalid else f'20000000{i:04}' for i in range(1, 101)]
+        pd.DataFrame({'NIC': nics}).to_excel(self.path, index=False)
+        rejected = {nics[24], nics[40]}
+        requested = []
+        original_fetch = DirectSession.fetch
+
+        def get(nic, token, year):
+            requested.append(nic)
+            if nic in rejected:
+                return 404, b'{"errMsge":"Invalid Index/NIC Number. Please check your Index/NIC number and try again."}'
+            return 200, json.dumps(dict(nic=nic, year=year, subjectResults=[
+                dict(subjectName=name, subjectResult='B') for name in ('ICT', 'Physics', 'Chemistry')])).encode()
+
+        def fetch(session, *args):
+            session.get = get
+            return original_fetch(session, *args)
+
+        self.bridge.client_factory = lambda key: SimpleNamespace()
+        self.bridge.captchaMode = 'Automatic'
+        self.bridge.workerCount = '5'
+        with patch('al_results.nonecap.solver.Solver.solve', return_value='offline') as solve, \
+                patch.object(DirectSession, 'fetch', fetch):
+            self.start()
+            self.assertEqual((self.bridge.processed, self.bridge.completed, self.bridge.skipped,
+                              self.bridge.failed), (100, 87, 13, 0), self.bridge.status)
+            self.assertNotIn('collection paused', self.bridge.logText)
+            self.assertNotIn('Failure report:', self.bridge.logText)
+            self.start()
+            self.assertEqual(self.bridge.retryCounts['Skipped'], 2)
+            self.bridge.decide('resume')
+            self.pump()
+            self.assertCountEqual(requested, [nic for nic in nics if nic != 'invalid'])
+            self.assertEqual(solve.call_count, 89)
+            self.bridge.exportResults()
+            self.pump()
+            output = pd.read_excel(self.bridge.lastOutput, keep_default_na=False)
+            for position in (24, 40):
+                self.assertEqual(output.loc[position, 'Scrape Status'], 'Skipped')
+                self.assertIn('HTTP 404', output.loc[position, 'Scrape Notes'])
+                self.assertNotIn(nics[position], output.loc[position, 'Scrape Notes'])
+            self.start()
+            self.bridge.resumeWithRetries(False, False, True)
+            self.pump()
+            self.assertCountEqual(requested[89:], rejected)
+            self.assertIn('Results service rejected the lookup number (HTTP 404)', self.bridge.logText)
+            self.assertNotIn('results API — invalid_number', self.bridge.logText)
+            self.assertNotIn('Failure report:', self.bridge.logText)
+            self.assertFalse(list(self.root.rglob('failure-*.jsonl')))
+
+    def test_confirmed_no_result_is_excluded_from_a_later_service_failure_report(self):
+        import io
+        import json
+        from types import SimpleNamespace
+        import urllib.error
+
+        self.bridge.client_factory = lambda key: SimpleNamespace()
+        self.bridge.captchaMode = 'Automatic'
+        self.bridge.workerCount = '1'
+        with patch('al_results.nonecap.solver.Solver.solve', return_value='offline'), \
+                patch('urllib.request.build_opener') as opener:
+            opener.return_value.open.side_effect = [
+                urllib.error.HTTPError('private-url', 404, 'Not Found', {},
+                                       io.BytesIO(b'{"year":2025,"message":"No records found"}')),
+                urllib.error.HTTPError('private-url', 503, 'Unavailable', {},
+                                       io.BytesIO(b'{"message":"Service unavailable"}')),
+            ]
+            self.start()
+        self.assertEqual((self.bridge.skipped, self.bridge.processed), (1, 1))
+        self.assertEqual(self.bridge.progressState, 'Paused')
+        self.assertIn('The results service has no result for this NIC.', self.bridge.logText)
+        report, = self.root.rglob('failure-*.jsonl')
+        failure, end = [json.loads(line) for line in report.read_text(encoding='utf-8').splitlines()]
+        self.assertEqual((failure['row'], failure['http_status']), (2, 503))
+        self.assertEqual(end['reason'], 'result_response')
+
+    def test_automatic_404_reports_server_message_and_keeps_row_pending(self):
+        import io
+        import json
+        from types import SimpleNamespace
+        import urllib.error
+
+        message = 'Sorry for the inconvenience, Please try again'
+        payload = json.dumps({'errMsge': message, 'name': 'Private Student',
+                              'nic': '900000000V', 'subjectResults': ['Physics A']}).encode()
+        self.bridge.client_factory = lambda key: SimpleNamespace()
+        self.bridge.captchaMode = 'Automatic'
+        self.bridge.workerCount = '1'
+        with patch('al_results.nonecap.solver.Solver.solve', return_value='private-token') as solve, \
+                patch('urllib.request.build_opener') as opener:
+            request = opener.return_value.open
+            request.side_effect = urllib.error.HTTPError('private-url', 404, 'Not Found', {}, io.BytesIO(payload))
+            self.start()
+            self.assertEqual((solve.call_count, request.call_count), (1, 1))
+        self.assertEqual(self.bridge.progressState, 'Paused')
+        self.assertEqual((self.bridge.processed, self.bridge.skipped), (0, 0))
+        self.assertIn(message, self.bridge.status)
+        self.assertNotIn('when the connection is available', self.bridge.status)
+        line = next(line for line in self.bridge.logText.splitlines() if message in line)
+        for value in ('Worker 1, row 1', 'HTTP 404', 'errMsge'):
+            self.assertIn(value, line)
+        report, = self.root.rglob('failure-*.jsonl')
+        raw = report.read_text(encoding='utf-8')
+        failure, end = [json.loads(line) for line in raw.splitlines()]
+        self.assertEqual((failure['row'], failure['worker'], failure['http_status']), (1, 1, 404))
+        self.assertEqual(failure['api_messages'], {'errMsge': message})
+        self.assertEqual(failure['response_type'], 'json')
+        self.assertEqual(failure['outcome'], 'unavailable')
+        self.assertEqual(end['reason'], 'result_response')
+        for private in ('private-url', 'private-token', 'Private Student', 'Physics A', '900000000V'):
+            self.assertNotIn(private, raw + self.bridge.logText + self.bridge.status)
+
+    def test_automatic_progress_reports_waiting_workers_and_actual_saves(self):
+        from al_results.nonecap.direct import DirectSession
+        from types import SimpleNamespace
+        gates = [threading.Event(), threading.Event()]
+
+        def fetch(session, nic, *args):
+            index = int(nic.endswith('1'))
+            session.solver.update(stage='results' if index else 'verifying')
+            if not gates[index].wait(6):
+                raise StopRequested()
+            return f'Year: 2025\nNIC: {nic}\nICT A\nPhysics B\nChemistry C'
+
+        self.bridge.client_factory = lambda key: SimpleNamespace()
+        self.bridge.captchaMode = 'Automatic'
+        self.bridge.workerCount = '2'
+        with patch.object(DirectSession, 'fetch', fetch):
+            self.bridge.startCollection()
+            try:
+                self.pump(lambda: self.bridge.collecting and 'Worker' in self.bridge.currentStudent)
+                self.assertIn('1 verifying', self.bridge.status)
+                self.assertIn('1 fetching results', self.bridge.status)
+                self.assertEqual(self.bridge.progressState, 'Running')
+                self.pump(lambda: self.bridge.elapsedSeconds >= 1)
+                self.assertEqual((self.bridge.progressRows, self.bridge.progressTotal), (0, 2))
+                self.assertEqual(self.bridge.secondsSinceSave, -1)
+                gates[0].set()
+                self.pump(lambda: self.bridge.processed == 1)
+                self.assertEqual(self.bridge.progressRows, 1)
+                self.assertGreaterEqual(self.bridge.secondsSinceSave, 0)
+                self.assertNotIn('verifying', self.bridge.status)
+                self.assertIn('fetching results', self.bridge.status)
+            finally:
+                for gate in gates:
+                    gate.set()
+                self.pump()
+        self.assertEqual((self.bridge.progressRows, self.bridge.progressTotal), (2, 2))
+        self.assertEqual(self.bridge.progressState, 'Finished')
+
+    def test_paused_and_error_states_never_report_ready(self):
+        with patch.object(Browser, 'fetch', side_effect=RuntimeError('No response')):
+            self.start()
+        self.assertIn('No response', self.bridge.status)
+        self.assertEqual(self.bridge.progressState, 'Error')
+        Browser.stop_after = 1
+        self.start()
+        self.assertEqual(self.bridge.progressState, 'Stopped')
+        self.assertEqual(self.bridge.progressRows, 1)
+
+    def test_retry_choice_in_visible_dialog_is_opt_in_and_resets_each_time(self):
+        from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject
+        from qt_app.main import load_ui
+        from selenium.common.exceptions import TimeoutException
+        engine, window = load_ui(self.bridge)
+        try:
+            with patch.object(Browser, 'fetch', side_effect=TimeoutException()):
+                self.start()
+                self.start()
+                self.app.processEvents()
+                checkbox = window.findChild(QObject, 'retryErrors')
+                button = window.findChild(QObject, 'resumeCollection')
+                self.assertTrue(checkbox.property('visible'))
+                self.assertFalse(checkbox.property('checked'))
+                QMetaObject.invokeMethod(checkbox, 'click')
+                QMetaObject.invokeMethod(button, 'click')
+                self.pump()
+                self.start()
+                self.assertFalse(checkbox.property('checked'))
+                QMetaObject.invokeMethod(checkbox, 'click')
+            QMetaObject.invokeMethod(button, 'click')
+            self.pump()
+            self.assertEqual(self.bridge.completed, 2)
+        finally:
+            if self.bridge.needsDecision:
+                self.bridge.decide('cancel')
+            window.close()
+            engine.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_resume_can_retry_errors_review_or_valid_skips_without_repeating_success(self):
+        from selenium.common.exceptions import TimeoutException
+        nics = ['900000000V', '200000000001', '200000000002', '200000000003', 'invalid']
+        pd.DataFrame({'NIC': nics}).to_excel(self.path, index=False)
+        valid = 'NIC: 900000000V\n' + CARD + 'Accounting S'
+        cases = [valid, TimeoutException(), SkipCurrentRow('Skipped by user'), CARD]
+        with patch.object(Browser, 'fetch', side_effect=cases):
+            self.start()
+        self.start()
+        self.bridge.decide('resume')
+        self.pump()
+        self.assertEqual(Browser.calls, [])
+        self.start()
+        self.assertEqual(self.bridge.retryCounts, {'Error': 1, 'Review': 1, 'Skipped': 1})
+        self.bridge.resumeWithRetries(True, False, False)
+        self.assertEqual((self.bridge.progressRows, self.bridge.progressTotal), (0, 1))
+        self.pump()
+        self.assertEqual((self.bridge.progressRows, self.bridge.progressTotal), (1, 1))
+        self.assertEqual(Browser.calls, [nics[1]])
+        self.assertEqual((self.bridge.processed, self.bridge.completed, self.bridge.failed,
+                          self.bridge.skipped, self.bridge.review), (5, 2, 0, 2, 1))
+        self.start()
+        self.bridge.resumeWithRetries(False, True, True)
+        self.pump()
+        self.assertEqual(Browser.calls, nics[1:4])
+        self.bridge.exportResults()
+        self.pump()
+        output = pd.read_excel(self.bridge.lastOutput)
+        self.assertEqual(output['Scrape Status'].tolist(), ['Completed'] * 4 + ['Skipped'])
+
+    def test_five_workers_issue_one_lookup_per_distinct_nic_and_preserve_all_rows(self):
+        from al_results.nonecap.direct import DirectSession
+        from types import SimpleNamespace
+        nics = ['900000000V', '200000000001', '900 000 000-v', '200000000002',
+                '200000000001', '200000000003', '200000000004', 'invalid', '900000000V']
+        pd.DataFrame({'NIC': nics, 'Row': range(9)}).to_excel(self.path, index=False)
+        requested = []
+        barrier = threading.Barrier(5)
+
+        def fetch(session, nic, *args):
+            requested.append(nic)
+            if len(requested) <= 5:
+                barrier.wait(timeout=5)
+            return f'Year: 2025\nNIC: {nic}\nName: STUDENT {nic}\nICT A\nPhysics B\nChemistry C'
+
+        self.bridge.client_factory = lambda key: SimpleNamespace()
+        self.bridge.selectField('Candidate Name', True)
+        self.bridge.captchaMode = 'Automatic'
+        self.bridge.workerCount = '5'
+        with patch.object(DirectSession, 'fetch', fetch):
+            self.start()
+        self.assertCountEqual(requested, [nics[i] for i in (0, 1, 3, 5, 6)])
+        self.assertEqual((self.bridge.processed, self.bridge.completed, self.bridge.skipped), (9, 8, 1))
+        self.bridge.exportResults()
+        self.pump()
+        output = pd.read_excel(self.bridge.lastOutput, keep_default_na=False)
+        self.assertEqual(output['NIC'].tolist(), nics)
+        self.assertEqual(output['Row'].tolist(), list(range(9)))
+        self.assertEqual(output['Candidate Name'].tolist(), [
+            'STUDENT ' + nics[i] if i != 7 else '' for i in (0, 1, 0, 3, 1, 5, 6, 7, 0)])
+
+    def test_single_automatic_worker_skip_during_result_request(self):
+        import json
+        from al_results.nonecap.direct import DirectSession
+        from types import SimpleNamespace
+        entered, release = threading.Event(), threading.Event()
+        original_fetch = DirectSession.fetch
+
+        def get(nic, token, year):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError()
+            return 200, json.dumps(dict(nic=nic, year='2025', subjectResults=[
+                dict(subjectName='ICT', subjectResult='A'),
+                dict(subjectName='Physics', subjectResult='B'),
+                dict(subjectName='Chemistry', subjectResult='C')])).encode()
+
+        def fetch(session, *args):
+            session.get = get
+            return original_fetch(session, *args)
+
+        self.bridge.client_factory = lambda key: SimpleNamespace()
+        self.bridge.captchaMode = 'Automatic'
+        with patch('al_results.nonecap.solver.Solver.solve', return_value='offline'), \
+                patch.object(DirectSession, 'fetch', fetch):
+            self.bridge.startCollection()
+            self.pump(entered.is_set)
+            self.bridge.skipCurrent()
+            release.set()
+            self.pump()
+        self.bridge.exportResults()
+        self.pump()
+        self.assertEqual(pd.read_excel(self.bridge.lastOutput)['Scrape Status'].tolist(),
+                         ['Skipped', 'Completed'])
+
     def test_browser_closed_message_is_actionable_and_saved_results_can_resume(self):
         Browser.stop_after = 1
         self.start()
@@ -102,11 +392,12 @@ class WorkflowTests(unittest.TestCase):
         self.bridge.clearSubjects()
         self.bridge.autoSubjects = True
         self.bridge.selectField('Candidate Name', True)
-        cards = [CARD + 'Accounting B\nGeneral English S\nCommon General Test 75',
+        cards = ['NIC: 900000000V\n' + CARD + 'Accounting B\nGeneral English S\nCommon General Test 75',
                  'Name\nEXAMPLE B\nPhysics A\nChemistry C\nGeneral English B']
         with patch.object(Browser, 'fetch', side_effect=cards):
             self.start()
-        self.assertEqual(self.bridge.completed, 2)
+        self.assertEqual(self.bridge.completed, 1)
+        self.assertEqual(self.bridge.review, 1)
         self.bridge.autoSubjects = False
         self.bridge.selectSubject('01', True)
         self.start()
@@ -120,6 +411,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(output.loc[1, 'Subject 1':'Grade 3'].tolist(),
                          ['Physics', 'A', 'Chemistry', 'C', '', ''])
         self.assertIn('2 of 3', output.loc[1, 'Scrape Notes'])
+        self.assertEqual(output['Scrape Status'].tolist(), ['Completed', 'Review'])
         self.bridge.autoSubjects = True
         self.start()
         self.assertTrue(self.bridge.needsDecision)
@@ -264,7 +556,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(Path(self.bridge.lastOutput).is_file())
 
     def test_1001_rows_real_import_checkpoint_export(self):
-        pd.DataFrame({'NIC': ['900000000V'] * 1001}).to_excel(self.path, index=False)
+        pd.DataFrame({'NIC': [f'20000000{i:04}' for i in range(1001)]}).to_excel(self.path, index=False)
         self.start(); self.assertEqual(self.bridge.completed, 1001)
         self.bridge.exportResults(); self.pump()
         self.assertEqual(len(pd.read_excel(self.bridge.lastOutput)), 1001)

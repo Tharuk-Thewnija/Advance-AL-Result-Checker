@@ -21,6 +21,10 @@ C
 
 
 class ParsingTests(unittest.TestCase):
+    def test_zero_score_and_mark_in_manual_card(self):
+        self.assertEqual(parse_results('Z-Score: 0.0000\nCommon General Test\n0', ('12',), ('Z-Score',)),
+                         {'subject:12': '0', 'Z-Score': '0.0000'})
+
     def test_signed_inline_score(self):
         for label in ('Z-Score: -0.4512', 'Z Score -0.4512', 'Z-Score - -0.4512', 'Z-Score\n-0.4512'):
             with self.subTest(label=label):

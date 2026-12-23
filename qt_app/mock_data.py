@@ -7,9 +7,9 @@ import os
 from openpyxl import Workbook
 from al_results.collector import check_controls, SkipCurrentRow, StopRequested
 from al_results.excel_io import load_workbook, publish_export
-from al_results.models import RowResult, WorkerEvent
+from al_results.models import RowResult, WorkerEvent, STATUS_COUNTS, collection_counts
 from al_results.parsing import parse_card_result
-from al_results.subjects import load_subjects
+from al_results.subjects import GENERAL_PAPER_IDS, load_subjects
 
 MARKER = 'FICTIONAL MOCK DATA V1'
 
@@ -90,13 +90,11 @@ class MockCollector:
             stop.wait(min(.01, remaining))
 
     def __call__(self, config, workbook, store, emit, stop_event, skip_event):
-        counts = dict(total=len(workbook.frame), processed=0, completed=0, skipped=0, failed=0)
-        keys = {'Completed': 'completed', 'Skipped': 'skipped', 'Error': 'failed'}
+        counts = collection_counts(len(workbook.frame))
         terminal = 'finished'; error = ''
         try:
             verify_mock_workbook(workbook)
-            for result in store.results():
-                counts['processed'] += 1; counts[keys[result.status]] += 1
+            counts = collection_counts(len(workbook.frame), store.results())
             emit(WorkerEvent('progress', dict(counts)))
             emit(WorkerEvent('log', {'text': 'MOCK TEST: fictional results only. No browser, website or CAPTCHA.'}))
             for position in store.pending_positions():
@@ -115,11 +113,19 @@ class MockCollector:
                         if config.auto_subjects:
                             main = ('01', '02', '10') if number % 2 else ('20', '32', '33')
                             subjects = (*main, '12', '13')
+                        else:
+                            # The website still returns a full card when only one
+                            # subject was requested or the student didn't take it.
+                            visible = subjects[1:] if number % 23 == 0 else subjects
+                            needed = max(0, 3 - len(set(visible) - GENERAL_PAPER_IDS))
+                            fillers = [sid for sid in ('01', '02', '10', '20', '32', '33')
+                                       if sid not in subjects]
+                            subjects = (*subjects, *fillers[:needed])
                         result = parse_card_result(position, synthetic_card(number, subjects), config)
                 except SkipCurrentRow:
                     result = RowResult(position, 'Skipped', {}, 'Mock student skipped by user')
                 store.save(result)
-                counts['processed'] += 1; counts[keys[result.status]] += 1
+                counts['processed'] += 1; counts[STATUS_COUNTS[result.status]] += 1
                 emit(WorkerEvent('progress', dict(counts)))
                 emit(WorkerEvent('log', {'text': f'Mock row {number}: {result.status}' + (f' — {result.note}' if result.note else '')}))
         except StopRequested:

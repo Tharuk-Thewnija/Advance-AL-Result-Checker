@@ -82,7 +82,7 @@ class SessionMetrics(QObject):
                     ui_heartbeat_ticks=self.ticks, max_ui_gap_ms=round(self.max_gap * 1000, 2),
                     ui_gaps_over_100ms=self.gaps_over_100ms,
                     max_ui_gap_by_phase_ms={phase: round(gap * 1000, 2) for phase, gap in self.gaps_by_phase.items()},
-                    counts={key: getattr(self.bridge, key) for key in ('total', 'processed', 'completed', 'skipped', 'failed')},
+                    counts={key: getattr(self.bridge, key) for key in ('total', 'processed', 'completed', 'review', 'skipped', 'failed')},
                     last_export=self.bridge.lastOutput,
                     notes='Monitoring begins after QML load and before its first frame. Includes rendering, workbook import at Start, SQLite, collection, export and monitor overhead; excludes Python imports and mock input generation. RAM peak is the largest sampled working set. CPU is normalized across logical CPUs. UI gap is timer delivery interval, not GPU frame time; phase labels are approximate at transitions. Minimized/background windows may be throttled. No browser/network/CAPTCHA cost is measured.')
 

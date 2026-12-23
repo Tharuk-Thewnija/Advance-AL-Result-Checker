@@ -27,13 +27,66 @@ class BrowserStub:
             raise self.failure
         if self.stop_after and len(self.calls) >= self.stop_after:
             stop_event.set()
-        return CARD
+        return f'NIC Number: {nic}\n' + CARD + 'Accounting B\n'
 
     def close(self):
         type(self).closed = True
 
 
 class CollectorTests(unittest.TestCase):
+    def test_interrupted_retry_keeps_original_rows_and_readable_review_grades(self):
+        from dataclasses import replace
+        self.config = replace(self.config, retry_statuses=frozenset({'Review', 'Error'}))
+        store = CheckpointStore.open(self.book, self.config)
+        store.save(RowResult(0, 'Review', {'subject:20': 'A'}, 'Incomplete card.'))
+        store.save(RowResult(1, 'Error', {}, 'Timed out'))
+        with patch.object(BrowserStub, 'fetch', side_effect=[TimeoutException(), StopRequested()]):
+            self.run_worker(store)
+        reader = CheckpointStore.open(self.book, self.config)
+        self.addCleanup(reader.close)
+        first, second = reader.results()
+        self.assertEqual((first.status, first.values['subject:20']), ('Review', 'A'))
+        self.assertEqual((second.status, second.note), ('Error', 'Timed out'))
+        self.assertEqual(reader.pending_positions(), [2])
+        self.assertEqual(self.events[-1].payload['processed'], 2)
+
+    def test_normalized_duplicate_nics_share_lookup_and_resume_from_success(self):
+        self.book.frame['NIC'] = ['900000000V', '200000000001', '900 000 000-v']
+        self.run_worker()
+        self.assertEqual(BrowserStub.calls, ['900000000V', '200000000001'])
+        store = CheckpointStore.open(self.book, self.config)
+        self.assertEqual([r.values['subject:20'] for r in store.results()], ['A', 'A', 'A'])
+        store.discard()
+        store = CheckpointStore.open(self.book, self.config)
+        store.save(RowResult(2, 'Completed', {'subject:20': 'B'}))
+        BrowserStub.calls.clear()
+        self.run_worker(store)
+        self.assertEqual(BrowserStub.calls, ['200000000001'])
+        reader = CheckpointStore.open(self.book, self.config)
+        self.addCleanup(reader.close)
+        self.assertEqual([r.values['subject:20'] for r in reader.results()], ['B', 'A', 'B'])
+        self.assertEqual(self.events[-1].payload['processed'], 3)
+
+    def test_manual_identity_checks_and_transient_notice(self):
+        from al_results.collector import SiteNoResults
+        complete = CARD + 'Accounting B\n'
+        for card, status, expected in [
+                ('NIC: 200000000001\n' + complete, 'Error', None),
+                ('NIC: 900000000V\n' + complete.replace('2025', '2024'), 'Error', None),
+                (complete, 'Review', 'A'),
+                ('NIC Number\n900000000v\n' + complete, 'Completed', 'A'),
+                (SiteNoResults("Site returned 'Sorry for the inconvenience'"), 'Error', None)]:
+            with self.subTest(status=status, card=card):
+                with patch.object(BrowserStub, 'fetch', side_effect=[card, complete]):
+                    self.run_worker()
+                store = CheckpointStore.open(self.book, self.config)
+                row = store.results()[0]
+                store.discard()
+                self.assertEqual(row.status, status)
+                self.assertEqual(row.values.get('subject:20'), expected)
+                if status != 'Completed':
+                    self.assertTrue(row.note)
+
     def test_closed_browser_keeps_current_row_pending_and_stops_cleanly(self):
         for error in (InvalidSessionIdException('session deleted'), NoSuchWindowException('target window already closed'),
                       WebDriverException('disconnected: not connected to DevTools')):
@@ -146,7 +199,7 @@ class CollectorTests(unittest.TestCase):
 
     def test_1000_rows_bounded_handoff_and_no_automatic_export(self):
         self.book = InputWorkbook(self.book.path, 'large', 'First',
-                                  pd.DataFrame({'NIC': ['900000000V'] * 1000}))
+                                  pd.DataFrame({'NIC': [f'20000000{i:04}' for i in range(1000)]}))
         buffer = EventBuffer()
         start = time.perf_counter()
         tracemalloc.start()
@@ -158,6 +211,7 @@ class CollectorTests(unittest.TestCase):
         self.assertLessEqual(len(events), 503)
         self.assertEqual(events[-1].kind, 'finished')
         self.assertEqual(events[-1].payload['processed'], 1000)
+        self.assertEqual(events[-1].payload['completed'], 1000)
         reader = CheckpointStore.open(self.book, self.config)
         self.assertEqual(len(reader.results()), 1000); reader.close()
         print(f'\nSynthetic 1000-row parse/checkpoint: {time.perf_counter()-start:.2f}s, traced peak {peak/1024/1024:.2f} MiB')

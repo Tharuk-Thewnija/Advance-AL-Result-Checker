@@ -57,6 +57,7 @@ class MockTests(unittest.TestCase):
             self.assertEqual(results[1].values['Subject 2'], 'Business Studies')
             self.assertEqual(results[1].note, '')
             self.assertIn('2 of 3', results[-1].note)
+            self.assertEqual(results[-1].status, 'Review')
         finally:
             store.close()
 

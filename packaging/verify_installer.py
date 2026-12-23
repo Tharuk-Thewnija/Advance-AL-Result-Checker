@@ -39,17 +39,17 @@ def run(setup,output):
         execute([exe,'--smoke-test','--report',startup],45)
         data=json.loads(startup.read_text())
         assert data['loaded'] and data['captcha_mode']=='Manual' and data['max_workers']==5
-        automatic=output/'nonecap.json'
-        execute([exe,'--verify-nonecap','--report',automatic])
-        checked=json.loads(automatic.read_text())
-        assert checked['checks']=='passed' and checked['completed']==2
+        mock=output/'mock.json'
+        execute([exe,'--verify-mock','--report',mock])
+        checked=json.loads(mock.read_text())
+        assert checked['checks'].startswith('passed:') and checked['counts']['processed']==1500
     finally:
         uninstall=target/'unins000.exe'
         if uninstall.exists():
             execute([uninstall,'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG='+str(output/'uninstall.log')],hidden=True)
     assert installed and not (target/'ALResultsCollector.exe').exists()
     assert marker.read_text(encoding='utf-8')=='Keep user data after uninstall.'
-    result=dict(checks='passed',version=data['version'],installed_startup='passed',automatic='passed',
+    result=dict(checks='passed',version=data['version'],installed_startup='passed',mock_export='passed',
                 uninstall='passed',user_data_preserved=True,normal_installation_untouched=True,mit_license=True)
     (output/'verification.json').write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
     print(json.dumps(result,indent=2))
