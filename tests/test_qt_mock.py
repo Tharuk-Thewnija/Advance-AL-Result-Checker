@@ -40,8 +40,8 @@ class MockTests(unittest.TestCase):
 
     def test_generated_input_is_fictional_and_stable_for_resume(self):
         self.prepare()
-        self.assertEqual(len(self.book.frame), 1500)
-        self.assertTrue(all(not is_valid_nic(str(nic)) for nic in self.book.frame['NIC']))
+        self.assertEqual(len(self.book.rows), 1500)
+        self.assertTrue(all(not is_valid_nic(str(nic)) for nic in self.book.column('NIC')))
         original = self.path.read_bytes()
         self.assertEqual(generate_workbook(self.root / 'mock', 1500).read_bytes(), original)
 

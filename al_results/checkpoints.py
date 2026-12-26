@@ -24,16 +24,17 @@ class CheckpointMismatch(ValueError):
 def identity(workbook: InputWorkbook, config: RunConfig) -> dict:
     # The export folder may be changed without recollecting results.
     return dict(schema=1, content_hash=workbook.content_hash, sheet=workbook.sheet_name,
-                row_count=len(workbook.frame), subjects='auto' if config.auto_subjects else list(config.subject_ids),
+                row_count=len(workbook.rows), subjects='auto' if config.auto_subjects else list(config.subject_ids),
                 fields=list(config.fields), year=config.exam_year, timeout=config.captcha_timeout,
                 catalogue=catalogue_metadata()['version'])
 
 
 class CheckpointStore:
-    def __init__(self, path: Path, connection: sqlite3.Connection, metadata: dict):
+    def __init__(self, path: Path, connection: sqlite3.Connection, metadata: dict, *, created=False):
         self.path = path
         self.connection = connection
         self.metadata = metadata
+        self.created = created
         self.closed = False
 
     @classmethod
@@ -70,7 +71,7 @@ class CheckpointStore:
                         raise CheckpointMismatch('Saved progress belongs to a different workbook or different selections.')
                 else:
                     connection.execute('INSERT INTO metadata VALUES (1, ?)', (json.dumps(metadata, sort_keys=True),))
-            return cls(path, connection, metadata)
+            return cls(path, connection, metadata, created=row is None)
         except Exception:
             connection.close()
             raise

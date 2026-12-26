@@ -1,5 +1,5 @@
 #ifndef AppVersion
-#define AppVersion "5.0"
+#define AppVersion "5.1"
 #endif
 [Setup]
 #ifdef InstallTest

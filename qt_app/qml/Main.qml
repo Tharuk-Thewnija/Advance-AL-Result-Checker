@@ -134,7 +134,7 @@ ApplicationWindow {
                                     }
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        Text { text: "Session limits"; color: t.ink; font.bold: true; Layout.fillWidth: true }
+                                        Text { text: "Batch limits"; color: t.ink; font.bold: true; Layout.fillWidth: true }
                                         ActionButton { objectName: "limitsHelpToggle"; theme: t; text: captchaSettings.helpExpanded ? "Less ▴" : "How limits work ▾"; implicitHeight: 30; onClicked: captchaSettings.helpExpanded = !captchaSettings.helpExpanded }
                                     }
                                     RowLayout {
@@ -151,9 +151,9 @@ ApplicationWindow {
                                         }
                                     }
                                     Hint { objectName: "sessionUsage"; text: bridge.usageText; color: t.accentInk; Layout.fillWidth: true }
-                                    Hint { text: "Shared across all workers and jobs in this window."; Layout.fillWidth: true; font.pixelSize: 11 }
+                                    Hint { text: "All workers share these limits. Start fresh resets usage."; Layout.fillWidth: true; font.pixelSize: 11 }
                                     Hint { text: "At the credit amount, new solves pause. Active solves may finish above it."; color: t.warn; Layout.fillWidth: true }
-                                    Hint { objectName: "limitsHelp"; visible: captchaSettings.helpExpanded; text: "One solve attempt is one request to NoneCAP, including free or failed attempts. It is not a CAPTCHA round. Stop, Resume and a new workbook keep the usage above. A provider-side key cap offers stronger spending control. An unconfirmed charge blocks automatic collection for this window."; Layout.fillWidth: true }
+                                    Hint { objectName: "limitsHelp"; visible: captchaSettings.helpExpanded; text: "Each solve request to NoneCAP counts as one attempt, including free or failed requests. Stop, Resume and retries keep this batch’s usage. Start fresh resets the counters and keeps your limits. A provider-side key cap offers stronger spending control. An unconfirmed charge blocks automatic collection for this window."; Layout.fillWidth: true }
                                 }
                             }
                         }

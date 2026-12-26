@@ -1,5 +1,6 @@
 """Value-only Excel import and atomic, non-overwriting exports."""
 import hashlib
+import math
 from io import BytesIO
 import os
 from pathlib import Path
@@ -7,7 +8,6 @@ import re
 import tempfile
 from datetime import datetime
 from uuid import uuid4
-import pandas as pd
 from openpyxl import Workbook, load_workbook as read_xlsx
 
 from .models import InputWorkbook, RunConfig, RowResult
@@ -90,18 +90,30 @@ def load_workbook(path: Path) -> InputWorkbook:
         raise ValueError("The first worksheet must contain exactly one column named 'NIC'.")
     if path.suffix.lower() == '.xlsx':
         _check_nic_formulas(data, rows, headers.index('NIC'))
-    data_rows = (row + (None,) * (width - len(row)) for row in rows[1:])
-    frame = pd.DataFrame(data_rows, columns=pd.Index(headers, dtype=object), dtype=object)
-    if frame.empty:
+    if len(rows) == 1:
         raise ValueError('The first worksheet contains no students.')
-    return InputWorkbook(path, hashlib.sha256(data).hexdigest(), sheet, frame)
+    data_rows = tuple(row + (None,) * (width - len(row)) for row in rows[1:])
+    return InputWorkbook(path, hashlib.sha256(data).hexdigest(), sheet, headers, data_rows)
+
+
+BLANK_NIC = 'Blank NIC'
+INVALID_NIC = 'Invalid NIC format'
+
+
+def _blank_nic(value):
+    # Check the original cell because normalization also removes hyphens.
+    return (value is None or (isinstance(value, str) and not value.strip())
+            or (isinstance(value, float) and math.isnan(value)))
 
 
 def validate_rows(workbook: InputWorkbook) -> list[tuple[int, str, str | None]]:
     rows = []
-    for position, value in enumerate(workbook.frame['NIC']):
+    for position, value in enumerate(workbook.column('NIC')):
         nic = normalize_nic(value)
-        rows.append((position, nic, None if is_valid_nic(nic) else 'Invalid NIC format'))
+        error = None
+        if not is_valid_nic(nic):
+            error = BLANK_NIC if _blank_nic(value) else INVALID_NIC
+        rows.append((position, nic, error))
     return rows
 
 
@@ -113,7 +125,7 @@ def output_columns(workbook: InputWorkbook, config: RunConfig) -> dict[str, str]
         desired = {f'subject:{sid}': f'{subjects[sid].name} Result' for sid in config.subject_ids}
     desired.update({field: field for field in config.fields})
     desired.update({'status': 'Scrape Status', 'note': 'Scrape Notes'})
-    used = set(workbook.frame.columns)
+    used = set(workbook.headers)
     result = {}
     for key, name in desired.items():
         candidate = name if name not in used else 'Results ' + name
@@ -145,14 +157,15 @@ def export_results(workbook: InputWorkbook, config: RunConfig, results: list[Row
     sheet = excel.create_sheet('Results')
     from openpyxl.cell import WriteOnlyCell
 
-    keys = [None] * len(workbook.frame.columns) + list(columns)
-    keys[workbook.frame.columns.get_loc('NIC')] = 'NIC'
+    keys = [None] * len(workbook.headers) + list(columns)
+    nic_index = workbook.headers.index('NIC')
+    keys[nic_index] = 'NIC'
 
     def append(values, *, header=False):
         cells = []
         for key, value in zip(keys, values, strict=True):
             number_format = None
-            if pd.isna(value):
+            if value is None or (isinstance(value, float) and math.isnan(value)):
                 value = None
             elif not header and key in ('NIC', 'Index Number'):
                 value = str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
@@ -173,12 +186,15 @@ def export_results(workbook: InputWorkbook, config: RunConfig, results: list[Row
             cells.append(cell)
         sheet.append(cells)
 
-    append([*workbook.frame.columns, *columns.values()], header=True)
-    for position, values in enumerate(workbook.frame.itertuples(index=False, name=None)):
+    append([*workbook.headers, *columns.values()], header=True)
+    for position, values in enumerate(workbook.rows):
         result = by_position.get(position)
         extras = dict(result.values) if result else {}
         extras['status'] = result.status if result else 'Pending'
         extras['note'] = result.note if result else ''
+        # Older checkpoints used the same note for blank and malformed NICs.
+        if extras['status'] == 'Skipped' and extras['note'] == INVALID_NIC and _blank_nic(values[nic_index]):
+            extras['note'] = BLANK_NIC
         append([*values, *(extras.get(key) for key in columns)])
     fd, temporary = tempfile.mkstemp(prefix='.al-export-', suffix='.xlsx', dir=config.output_dir)
     os.close(fd)

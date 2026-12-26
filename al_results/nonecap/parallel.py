@@ -3,11 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from queue import Queue, Empty
 import time
 
-from selenium.common.exceptions import TimeoutException, WebDriverException
-
 from al_results.batch import CollectionPlan
 from al_results.models import RowResult, WorkerEvent, collection_counts
-from al_results.parsing import parse_card_result
 
 MAX_WORKERS = 5
 
@@ -16,9 +13,9 @@ def collect_parallel(config, workbook, store, emit, stop, skips, session_factory
                      pause, pause_reason, workers=2, *, pause_kind=None):
     started = time.perf_counter()
     terminal, reason, error = 'finished', '', ''
-    counts = collection_counts(len(workbook.frame))
+    counts = collection_counts(len(workbook.rows))
     jobs, outputs = Queue(), Queue()
-    row_seconds = []
+    total_row_seconds = 0.0
     saved_rows = 0
     saving_failed = False
 
@@ -39,18 +36,14 @@ def collect_parallel(config, workbook, store, emit, stop, skips, session_factory
                 else:
                     if session is None: session = session_factory(number)
                     try:
-                        text = session.fetch(nic,config,stop,skips[number-1],lambda: emit(WorkerEvent('log',{
-                            'text':f'Worker {number}, row {position+1}: MANUAL ACTION REQUIRED — complete CAPTCHA and submit in this Chrome window.'})))
-                        result = parse_card_result(position, text, config, expected_nic=nic)
+                        card = session.fetch(nic, config, stop, skips[number-1])
+                        result = card.to_row(position, config)
                     except core.SkipCurrentRow as exc:
                         note = str(exc) if isinstance(exc, core.SiteNoResults) else f'Skipped on worker {number}'
                         result = RowResult(position,'Skipped',{},note)
                     except core.StopRequested:
                         if not pause.is_set(): stop.set()
                         break
-                    except TimeoutException:
-                        if stop.is_set(): break
-                        result = RowResult(position,'Error',{},'Timed out waiting for submitted results')
                 outputs.put(('row',(job,result,number,time.perf_counter()-row_started)))
         except core.StopRequested:
             if not pause.is_set(): stop.set()
@@ -59,9 +52,6 @@ def collect_parallel(config, workbook, store, emit, stop, skips, session_factory
             outputs.put(('error',exc))
         finally:
             emit(WorkerEvent('worker_stage', {'worker': number, 'stage': 'idle'}))
-            if session is not None:
-                try: session.close()
-                except Exception: pass
             outputs.put(('done',number))
 
     try:
@@ -72,7 +62,7 @@ def collect_parallel(config, workbook, store, emit, stop, skips, session_factory
         for job in plan.jobs:
             jobs.put(job)
         actual = min(workers,jobs.qsize())
-        with ThreadPoolExecutor(max_workers=max(1,actual),thread_name_prefix='NoneCAP-browser') as pool:
+        with ThreadPoolExecutor(max_workers=max(1,actual),thread_name_prefix='results-api') as pool:
             futures = [pool.submit(worker,number) for number in range(1,actual+1)]
             done = 0
             while done < actual:
@@ -80,10 +70,7 @@ def collect_parallel(config, workbook, store, emit, stop, skips, session_factory
                 if kind == 'done': done += 1
                 elif kind == 'error':
                     if terminal != 'fatal':
-                        if isinstance(payload,WebDriverException) and core.browser_closed_error(payload):
-                            terminal,reason = 'stopped','browser_closed'
-                        else:
-                            terminal,reason,error = 'fatal','',getattr(payload,'msg',None) or str(payload)
+                        terminal, reason, error = 'fatal', '', str(payload)
                 elif kind == 'row' and not saving_failed:
                     job,result,number,elapsed = payload
                     try:
@@ -93,7 +80,7 @@ def collect_parallel(config, workbook, store, emit, stop, skips, session_factory
                         terminal,reason,error = 'fatal','',str(exc)
                         continue
                     saved_rows += len(job.positions)
-                    row_seconds.append(elapsed)
+                    total_row_seconds += elapsed
                     emit(WorkerEvent('progress', dict(counts, run_saved=saved_rows)))
                     detail = f' — {result.note}' if result.note else ''
                     emit(WorkerEvent('log',{'text':f'Worker {number}, row {result.position+1}: {result.status} ({elapsed:.1f}s){detail}'}))
@@ -107,7 +94,7 @@ def collect_parallel(config, workbook, store, emit, stop, skips, session_factory
         store.close()
     elapsed = time.perf_counter()-started
     metrics = dict(workers=workers,rows=saved_rows,elapsed_seconds=elapsed,
-                   mean_row_seconds=sum(row_seconds)/saved_rows if saved_rows else 0,
+                   mean_row_seconds=total_row_seconds/saved_rows if saved_rows else 0,
                    rows_per_minute=saved_rows*60/elapsed if elapsed else 0)
     emit(WorkerEvent('log',{'text':f"Batch: {workers} workers, {saved_rows} rows saved in {elapsed:.1f}s ({metrics['rows_per_minute']:.1f} rows/min)."}))
     emit(WorkerEvent(terminal,{**counts,'reason':reason,'error':error}))

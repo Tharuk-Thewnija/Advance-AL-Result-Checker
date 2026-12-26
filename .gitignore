@@ -1,4 +1,6 @@
 /Files
+# Local network captures can contain student records and request tokens.
+/reports/
 __pycache__/
 *.py[cod]
 .superpowers/

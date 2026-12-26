@@ -168,11 +168,11 @@ class SolverTests(unittest.TestCase):
         with self.assertRaises(ServiceError): self.solve()
         self.assertEqual(self.client.creates, 0)
 
-    def test_solution_metadata_is_available_to_browser_but_not_notifications(self):
+    def test_solution_returns_token_without_retaining_unused_metadata(self):
         updates = []
         self.solver.notify = updates.append
         self.client.response.update(resp_key='secret-response-key', user_agent='browser UA')
-        self.solve()
-        self.assertEqual(self.solver.solution_meta['resp_key'], 'secret-response-key')
+        self.assertEqual(self.solve(), 'fake-token')
+        self.assertNotIn('secret-response-key', str(vars(self.solver)))
         self.assertNotIn('fake-token', str(updates))
         self.assertNotIn('secret-response-key', str(updates))

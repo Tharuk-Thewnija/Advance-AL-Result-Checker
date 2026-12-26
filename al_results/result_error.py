@@ -1,6 +1,8 @@
-"""Extract only public error wording from a results service reply."""
+"""Interpret results service errors and extract safe wording for diagnostics."""
 import json
 import re
+
+from .errors import http_cause
 
 
 # Even an error field can echo a name, an identifier or a whole request URL.
@@ -48,10 +50,50 @@ def invalid_number_notice(notice):
     return match is not None and all(_lookup_label(label) for label in match.groups())
 
 
-def has_other_error(data):
-    """A separate service error takes precedence over a lookup rejection."""
-    allowed = {data['errMsge'].strip().casefold(), 'not found'}
-    return any(text.strip().casefold() not in allowed for _, text in _raw_messages(data))
+_CAPTCHA_FAILURE = re.compile(
+    r'\b(?:(?:h[- ]?)?captcha|verification|token)(?: verification| token)?(?: (?:has|is|was))? '
+    r'(?:failed|expired|invalid|rejected|required|missing)\b|'
+    r'\b(?:invalid|expired|missing|failed) (?:(?:h[- ]?)?captcha|verification token|captcha token)\b')
+_NO_RECORD = re.compile(r'(?:no (?:results?|records?) (?:were )?found|(?:nic|record|result) not found)\.?')
+
+
+def classify_notice(data, status, *, year_verified):
+    """Only an explicit, uncontradicted service notice may finalize a lookup."""
+    if status == 200 and not any(map(data.get, _FIELDS)):
+        return None
+    messages = [(key, ' '.join(text.casefold().split())) for key, text in _raw_messages(data)]
+    if any(_CAPTCHA_FAILURE.search(text) for _, text in messages):
+        return 'captcha'
+    if status not in (200, 400, 404, 422):
+        return http_cause(status)
+
+    if any(data.get(key) not in (None, []) for key in ('studentInfo', 'subjectResults')):
+        return 'conflicting_response'
+    if any(data.get(key) not in (None, '') for key in
+           ('name', 'indexNo', 'marks', 'zScore', 'stream', 'district', 'districtRank', 'islandRank')):
+        return 'conflicting_response'
+    if data.get('status') not in (None, '', status, str(status)):
+        return 'unconfirmed_lookup'
+    for key in _FIELDS:
+        value = data.get(key)
+        if value is None or isinstance(value, str):
+            continue
+        if key != 'error' or not isinstance(value, dict) or not any(_raw_messages(value, 'error.')):
+            return 'invalid_shape'
+
+    notices = {text for _, text in messages if text != 'not found'}
+    if len(notices) != 1:
+        return 'conflicting_response' if notices else 'unconfirmed_lookup'
+    notice, = notices
+    sources = {key for key, text in messages if text == notice}
+    if status == 404 and sources & {'errMsge', 'errorMsg'} and invalid_number_notice(notice):
+        return 'invalid_number'
+    if year_verified and sources & {'errMsge', 'errMsg', 'errorMsg', 'error', 'message'}:
+        if _NO_RECORD.fullmatch(notice):
+            return 'invalid'
+        if status != 404 and re.fullmatch(r'(?:invalid|incorrect) (?:nic|index)(?: number)?\.?', notice):
+            return 'rejected_number'
+    return 'unconfirmed_lookup'
 
 
 def _preview(value):
@@ -76,21 +118,29 @@ def _raw_messages(data, prefix=''):
             yield from _raw_messages(value, 'error.')
 
 
-def result_error_details(raw):
-    """Keep the message source distinct from the application's classification."""
+def decode_reply(raw):
+    """Decode once. Return safe details immediately for non-JSON bodies."""
     if not raw.strip():
-        return 'empty', {}
+        return None, ('empty', {})
     try:
-        data = json.loads(raw)
+        return json.loads(raw), None
     except (ValueError, RecursionError):
         text = raw.decode('utf-8-sig', 'replace').strip()
         if text.startswith('<'):
-            return 'html', {}
+            return None, ('html', {})
         if text.startswith(('{', '[', '"')):
-            return 'invalid_json', {}
+            return None, ('invalid_json', {})
         if '\ufffd' in text or '\x00' in text:
-            return 'unreadable', {}
-        return 'text', {'text': _preview(text)}
+            return None, ('unreadable', {})
+        return None, ('text', {'text': _preview(text)})
+
+
+def result_error_details(raw):
+    data, details = decode_reply(raw)
+    return details or json_details(data)
+
+
+def json_details(data):
     if isinstance(data, dict):
         messages = {}
         for key, text in _raw_messages(data):

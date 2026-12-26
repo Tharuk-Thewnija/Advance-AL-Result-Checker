@@ -23,7 +23,7 @@ from al_results.subjects import FIELDS
 from .subjects import Subjects, SubjectFilter
 from .workers import Task
 from al_results.nonecap.client import Client, ServiceError
-from al_results.nonecap.budget import Budget, LimitReached, ChargeUnconfirmed
+from al_results.nonecap.budget import Budget, ChargeUnconfirmed
 from al_results.nonecap.collector import AutomaticCollector, MAX_WORKERS
 from al_results.nonecap.solver import Solver
 
@@ -374,7 +374,7 @@ class Bridge(QObject):
                 invalid = verify_mock_workbook(book)
             else:
                 valid_positions = {i for i, _, error in validate_rows(book) if not error}
-                invalid = len(book.frame) - len(valid_positions)
+                invalid = len(book.rows) - len(valid_positions)
             try:
                 store = CheckpointStore.open(book, config)
                 try:
@@ -382,15 +382,17 @@ class Bridge(QObject):
                 finally:
                     store.close()
                 mismatch = False
+                new_batch = store.created
             except CheckpointMismatch:
                 results = []; mismatch = True
+                new_batch = False
             retry_counts = dict.fromkeys(('Error', 'Review', 'Skipped'), 0)
             if not self._mock:
                 for row in results:
                     if row.position in valid_positions and row.status in retry_counts:
                         retry_counts[row.status] += 1
             return WorkerEvent('prepared', dict(book=book, config=config, saved=len(results), results=results,
-                                               mismatch=mismatch, invalid=invalid, retry_counts=retry_counts))
+                                               mismatch=mismatch, new_batch=new_batch, invalid=invalid, retry_counts=retry_counts))
         self._launch('loading', 'Checking your student workbook…', prepare)
 
     def _handle(self, event):
@@ -433,18 +435,9 @@ class Bridge(QObject):
             if p.get('error'):
                 self._status += ' ' + p['error']
             if p.get('reason') == 'automatic_limit':
-                self._status = 'Automatic collection paused at the session limit. Pending rows are kept. Adjust limits or select Manual before starting again.'
-            elif p.get('reason') == 'service_connection':
-                self._status = p['error'] + ' Unfinished students are pending. Resume when the connection is available.'
-                self._auto_status = self._status; self.captchaChanged.emit()
-            elif p.get('reason') == 'result_response':
-                self._status = p['error'] + '. Student pending. Check the service and exam year before resuming. Resume can use more credits.'
-                self._auto_status = self._status; self.captchaChanged.emit()
-            elif p.get('reason') == 'automatic_timeout':
-                self._status = 'NoneCAP solve timed out. Unfinished students remain pending. Check NoneCAP history before resuming; Resume can request a new paid solve.'
-                self._auto_status = self._status; self.captchaChanged.emit()
-            elif p.get('reason') == 'submission_timeout':
-                self._status = 'The site did not return results after submission. Unfinished students remain pending. No automatic retry was made; Resume can request a new paid solve.'
+                self._status = 'Batch limit reached. Raise the limits or select Manual to resume pending rows.'
+            elif p.get('reason') in ('service_connection', 'result_response', 'automatic_timeout', 'submission_timeout'):
+                self._status = 'Student pending. ' + p['error'] + ' · Resume may use more credits.'
                 self._auto_status = self._status; self.captchaChanged.emit()
             elif p.get('reason') == 'billing_unconfirmed':
                 self._status = 'Automatic collection paused because a final charge cannot be confirmed. Pending rows are kept. Check NoneCAP history or select Manual; raising limits will not clear this billing pause.'
@@ -477,7 +470,7 @@ class Bridge(QObject):
         if choice == 'cancel':
             self._phase = 'idle'; self._status = 'Saved progress kept.'; self.stateChanged.emit(); return
         self._book = p['book']; self._config = p['config']
-        counts = collection_counts(len(self._book.frame), () if choice == 'restart' else p['results'])
+        counts = collection_counts(len(self._book.rows), () if choice == 'restart' else p['results'])
         self._counts = counts; self._has_results = self.processed > 0
         # Previously saved rows count towards the class total, but selected
         # retries need their own progress even when the class was 100% saved.
@@ -485,9 +478,9 @@ class Bridge(QObject):
                              if retry_statuses else 0)
         self.stop_event.clear(); self.skip_event.clear()
         self._stage = 'collect'
-        invalid_label = 'intentionally invalid mock rows' if self._mock else 'invalid NICs'
+        invalid_label = 'intentionally invalid mock rows' if self._mock else 'blank or invalid NICs'
         self.log(f"Loaded {self.total} rows. {p['invalid']} {invalid_label} will be marked skipped.")
-        self._run_saved_collection(restart=choice == 'restart', retry_statuses=retry_statuses)
+        self._run_saved_collection(restart=choice == 'restart', new_batch=p['new_batch'], retry_statuses=retry_statuses)
 
     @Slot()
     def retryPendingManually(self):
@@ -501,7 +494,7 @@ class Bridge(QObject):
         self.log(f'Resuming pending students from {self._book.path.name} with manual verification.')
         self._run_saved_collection(restart=False)
 
-    def _run_saved_collection(self, *, restart, retry_statuses=frozenset()):
+    def _run_saved_collection(self, *, restart, new_batch=False, retry_statuses=frozenset()):
         book, config = self._book, replace(self._config, retry_statuses=retry_statuses)
 
         def run():
@@ -509,6 +502,10 @@ class Bridge(QObject):
                 path = checkpoint_path()
                 path.rename(path.with_name(f'archived-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}.sqlite3'))
             store = CheckpointStore.open(book, config)
+            # A paused batch can have paid attempts even before its first saved row.
+            if restart or new_batch:
+                self.budget.start_batch()
+                self.creditUpdate.emit(self.budget.snapshot())
             recording = (capture_failures(self.events.put) if self._mode == 'Automatic' and not self._mock
                          else nullcontext(self.events.put))
             with recording as emit:
@@ -576,7 +573,6 @@ class Bridge(QObject):
                 if name == '_mode':
                     if value == 'Manual' and isinstance(self._collector,AutomaticCollector): self._collector.solver = None
                     self._auto_status = ('Manual mode: solve CAPTCHA in Chrome. No automatic requests.' if value == 'Manual' else
-                        'Automatic mode is disabled for this window; collection will continue manually.' if getattr(self._collector, 'disabled', False) else
                         'Automatic mode selected. Start may spend NoneCAP credits.')
                 self.captchaChanged.emit()
         return Property(str, get, set, notify=notify)
@@ -609,10 +605,12 @@ class Bridge(QObject):
 
     autoStatus = Property(str, lambda self: self._auto_status, notify=captchaChanged)
 
-    usageText = Property(str, lambda self: (
-        f"This window: {self.budget.snapshot()['attempts']} / {self._max_attempts or '—'} attempts · "
-        f"{self.budget.snapshot()['spent']} / {self._credit_limit or '—'} credits" +
-        (' · charge unconfirmed' if self.budget.snapshot()['blocked'] else '')), notify=captchaChanged)
+    @Property(str, notify=captchaChanged)
+    def usageText(self):
+        usage = self.budget.snapshot()
+        return (f"This batch: {usage['attempts']} / {self._max_attempts or '—'} attempts · "
+                f"{usage['spent']} / {self._credit_limit or '—'} credits" +
+                (' · charge unconfirmed' if usage['blocked'] else ''))
 
     @Slot(dict)
     def _credit_update(self, data):
@@ -652,23 +650,17 @@ class Bridge(QObject):
                 except ValueError:
                     raise ValueError('Enter whole numbers: credit threshold 1–100,000 and attempts 1–1,000.') from None
                 client = self.client_factory(self._api_key)
-                self.budget.check()
-                if self._collector.disabled:
-                    raise LimitReached('Automatic mode was disabled after an earlier failure in this window.')
+                # The solver enforces the limits after the user chooses Resume or Start fresh.
+                self.budget.check_billing()
                 self._collector.solver = Solver(client, self.budget, self.creditUpdate.emit)
                 self._collector.workers = int(self._worker_count)
-                self._auto_status = f'Automatic mode selected: {self._worker_count} worker(s), with shared session limits. Start may spend NoneCAP credits.'
+                self._auto_status = f'Automatic mode selected: {self._worker_count} worker(s), with shared batch limits. Start may spend NoneCAP credits.'
             else:
                 self._collector.solver = None
                 self._auto_status = 'Manual mode: solve CAPTCHA in Chrome. No automatic requests.'
         except ChargeUnconfirmed as exc:
             self._outcome = 'Paused'
             self._status=str(exc)+' No automatic request was made. Check NoneCAP history or select Manual; increasing limits will not clear this pause.'
-            self._auto_status=self._status; self.log(self._status)
-            self.stateChanged.emit(); self.captchaChanged.emit(); return False
-        except LimitReached as exc:
-            self._outcome = 'Paused'
-            self._status=str(exc)+' No automatic request was made. Session counters are retained; adjust limits or select Manual.'
             self._auto_status=self._status; self.log(self._status)
             self.stateChanged.emit(); self.captchaChanged.emit(); return False
         except (ServiceError, ValueError) as exc:

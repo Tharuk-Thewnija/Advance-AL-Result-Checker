@@ -8,7 +8,8 @@ from pathlib import Path
 import time
 from uuid import uuid4
 
-import pandas as pd
+from collections import Counter
+from al_results.excel_io import load_workbook
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QCoreApplication, QEvent
 from al_results.instance import InstanceLock
@@ -75,13 +76,13 @@ def run(workspace):
                           delay_scale=.05, frames_queued=len(frames))
             # Validate exports after stopping the monitor, so the harness's own
             # synchronous readback does not count as a UI stall in the application.
-            partial = pd.read_excel(partial_export)
-            final = pd.read_excel(bridge.lastOutput)
-            assert (partial['Scrape Status'] == 'Pending').sum() == 1500 - partial_count
-            assert len(final) == 1500
-            assert final['Scrape Status'].value_counts().to_dict() == {'Completed': 1455, 'Skipped': 30, 'Error': 15}
-            assert final['Information & Communication Technology Result'].notna().sum() == 1391
-            assert final['NIC'].tolist() == pd.read_excel(source)['NIC'].tolist()
+            partial = load_workbook(partial_export)
+            final = load_workbook(bridge.lastOutput)
+            assert Counter(partial.column('Scrape Status'))['Pending'] == 1500 - partial_count
+            assert len(final.rows) == 1500
+            assert Counter(final.column('Scrape Status')) == {'Completed': 1455, 'Skipped': 30, 'Error': 15}
+            assert sum(bool(v) for v in final.column('Information & Communication Technology Result')) == 1391
+            assert list(final.column('NIC')) == list(load_workbook(source).column('NIC'))
             assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
             assert len(bridge.logText.splitlines()) <= 200
             report['checks'] = 'passed: stop, partial export, resume, final export, exact row/outcome/grade counts, unchanged source'

@@ -20,12 +20,13 @@ def mock_nic(number):
 
 def verify_mock_workbook(book):
     required = {'NIC', 'Mock Row', 'Mock Dataset'}
-    if not required.issubset(book.frame.columns):
+    if not required.issubset(book.headers):
         raise ValueError('Mock mode accepts only its generated fictional workbook.')
-    for number, (_, row) in enumerate(book.frame.iterrows(), 1):
-        if row['Mock Dataset'] != MARKER or row['Mock Row'] != number or row['NIC'] != mock_nic(number):
+    columns = zip(book.column('Mock Dataset'), book.column('Mock Row'), book.column('NIC'))
+    for number, row in enumerate(columns, 1):
+        if row != (MARKER, number, mock_nic(number)):
             raise ValueError('The mock workbook was changed. Use a new mock workspace to generate a clean test.')
-    return len(book.frame) // 50
+    return len(book.rows) // 50
 
 
 def generate_workbook(folder: Path, count=1500) -> Path:
@@ -37,7 +38,7 @@ def generate_workbook(folder: Path, count=1500) -> Path:
     if path.exists():
         book = load_workbook(path)
         verify_mock_workbook(book)
-        if len(book.frame) != count:
+        if len(book.rows) != count:
             raise ValueError('Existing mock workbook has the wrong row count.')
         return path  # Preserve identical file bytes so checkpoint resume works.
     workbook = Workbook(write_only=True)
@@ -90,11 +91,11 @@ class MockCollector:
             stop.wait(min(.01, remaining))
 
     def __call__(self, config, workbook, store, emit, stop_event, skip_event):
-        counts = collection_counts(len(workbook.frame))
+        counts = collection_counts(len(workbook.rows))
         terminal = 'finished'; error = ''
         try:
             verify_mock_workbook(workbook)
-            counts = collection_counts(len(workbook.frame), store.results())
+            counts = collection_counts(len(workbook.rows), store.results())
             emit(WorkerEvent('progress', dict(counts)))
             emit(WorkerEvent('log', {'text': 'MOCK TEST: fictional results only. No browser, website or CAPTCHA.'}))
             for position in store.pending_positions():

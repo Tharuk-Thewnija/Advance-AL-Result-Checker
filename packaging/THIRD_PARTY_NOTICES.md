@@ -1,7 +1,7 @@
 # Third-party components
 
 This application uses Python, Qt for Python (PySide6 Essentials and Shiboken),
-Selenium, pandas, NumPy, openpyxl, xlrd and their dependencies. Vendor licence and
+Selenium, openpyxl, xlrd and their dependencies. Vendor licence and
 copyright notices are included under `_internal/third_party_licenses/`.
 
 Qt for Python and the Qt Essentials libraries are dynamically linked. Qt offers
@@ -17,8 +17,6 @@ Upstream projects and source:
 - Qt for Python acknowledgements: https://doc.qt.io/qtforpython-6/licenses.html
 - Python: https://www.python.org/downloads/source/
 - Selenium: https://github.com/SeleniumHQ/selenium
-- pandas: https://github.com/pandas-dev/pandas
-- NumPy: https://github.com/numpy/numpy
 - openpyxl: https://foss.heptapod.net/openpyxl/openpyxl
 - xlrd: https://github.com/python-excel/xlrd
 

@@ -22,6 +22,75 @@ from al_results.result_error import result_error_details
 
 
 class FailureReportTests(unittest.TestCase):
+    def test_results_failures_preserve_cause_charge_and_row_without_retry(self):
+        from http.client import IncompleteRead
+        from types import SimpleNamespace
+        from al_results import collector as core
+        from al_results.nonecap.collector import AutomaticCollector
+        from al_results.nonecap.direct import DirectSession
+
+        cases = [
+            (TimeoutError(), 'timeout'),
+            (urllib.error.URLError(socket.gaierror()), 'dns_error'),
+            (ssl.SSLError('private-url'), 'tls_error'),
+            (ConnectionResetError(), 'connection_reset'),
+            (ConnectionRefusedError(), 'connection_refused'),
+            (IncompleteRead(b'private-body'), 'incomplete_response'),
+            ((429, b'{"message":"No records found"}'), 'rate_limited'),
+            ((503, b'<html>private-body'), 'server_error'),
+            ((404, b''), 'empty_response'),
+            ((404, b'<html>private-body'), 'html_response'),
+            ((404, b'{"message":"Sorry for the inconvenience"}'), 'unconfirmed_lookup'),
+            ((404, b'{"message":"Verification service unavailable"}'), 'unconfirmed_lookup'),
+            ((400, b'{"error":{"message":"CAPTCHA verification failed"}}'), 'captcha'),
+            ((200, b'{"year":'), 'invalid_json'),
+            ((200, b'[]'), 'invalid_shape'),
+            ((200, b'{"year":2025,"nic":"private-nic"}'), 'nic_mismatch'),
+            ((200, b'{"studentInfo":[{"param":"Year","value":2024}]}'), 'year_mismatch'),
+            ((200, b'{"year":[2025],"message":"No records found"}'), 'invalid_shape'),
+            ((200, b'{"year":2025,"studentInfo":false}'), 'invalid_shape'),
+            ((404, b'{"message":"Invalid session token"}'), 'unconfirmed_lookup'),
+            ((200, b'{"subjectResults":[]}'), 'missing_year'),
+            ((200, b'{"year":2025,"subjectResults":{}}'), 'invalid_shape'),
+            ((200, b'{"year":2025,"message":"No records found. Server error."}'), 'unconfirmed_lookup'),
+            ((200, b'{"year":2025,"message":"No records found","subjectResults":[{}]}'), 'conflicting_response'),
+        ]
+        config = SimpleNamespace(captcha_timeout=60, exam_year='2025')
+        with capture_failures(self.events.append) as emit:
+            for i, (reply, expected) in enumerate(cases):
+                with self.subTest(expected=expected):
+                    emit(WorkerEvent('current', {'position': i, 'worker': 2}))
+                    owner = AutomaticCollector(lambda data: None)
+                    solver = SimpleNamespace(client=SimpleNamespace(), last_charge=11,
+                                             solve=lambda *a, **kw: 'private-token')
+                    with patch('al_results.nonecap.direct.http_get', side_effect=[reply]) as request:
+                        session = DirectSession(owner, core, solver, emit, 'Worker 2')
+                        with self.assertRaises(core.StopRequested):
+                            session.fetch('200000000000', config, threading.Event(), threading.Event())
+                        self.assertEqual(request.call_count, 1)
+                    self.assertTrue(owner.pause.is_set())
+                    self.assertIn('11 credits', owner.pause_reason)
+                    self.assertNotIn('private-', owner.pause_reason)
+                    failure = self.rows()[-1]
+                    self.assertEqual(failure['code'], expected)
+                    self.assertEqual((failure['row'], failure['worker'], failure['credits_charged']),
+                                     (i + 1, 2, 11))
+                    self.assertEqual((failure['source'], failure['action']), ('results', 'pause'))
+                    self.assertGreaterEqual(failure['elapsed_ms'], 0)
+
+    def test_provider_http_codes_are_classified_without_echoing_unknown_fields(self):
+        with capture_failures(self.events.append) as emit, patch('urllib.request.build_opener') as opener:
+            for i, (status, code) in enumerate([(401, 'unauthorized'), (429, 'rate_limited'),
+                                                 (503, 'server_error'), (418, 'http_error')]):
+                emit(WorkerEvent('current', {'position': i}))
+                opener.return_value.open.side_effect = urllib.error.HTTPError(
+                    'private-url', status, 'private-body', {}, io.BytesIO(b'{"error":{"code":"private-token"}}'))
+                with self.assertRaises(ServiceError) as caught:
+                    Client(self.key).balance()
+                self.assertNotIn('private-', str(caught.exception))
+                self.assertEqual(self.rows()[-1]['code'], code)
+                self.assertEqual(self.rows()[-1]['source'], 'nonecap')
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -166,6 +235,7 @@ class FailureReportTests(unittest.TestCase):
         self.assertTrue(all(r['row'] == 5 and r['worker'] == 2 for r in rows[:-1]))
         self.assertGreaterEqual(rows[2]['elapsed_ms'], 0)
         self.assertEqual(rows[-1]['event'], 'batch_end')
+        self.assertEqual(rows[-1]['action'], 'finished')
         self.assertFalse(rows[-1]['reason'])
 
     def test_second_timeout_and_cancellation_are_distinct_from_one_recovered_timeout(self):

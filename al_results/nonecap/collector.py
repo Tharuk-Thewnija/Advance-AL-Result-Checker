@@ -13,7 +13,6 @@ class AutomaticCollector:
     def __init__(self, notify):
         self.notify = notify
         self.solver = None
-        self.disabled = False
         self.workers = 1
         self.worker_skips = [threading.Event() for _ in range(MAX_WORKERS)]
         self.pause = threading.Event()

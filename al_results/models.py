@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
-import pandas as pd
+from collections.abc import Iterator
 
 
 STATUS_COUNTS = {'Completed': 'completed', 'Review': 'review', 'Skipped': 'skipped', 'Error': 'failed'}
@@ -33,7 +33,13 @@ class InputWorkbook:
     path: Path
     content_hash: str
     sheet_name: str
-    frame: pd.DataFrame
+    headers: tuple[object, ...]
+    rows: tuple[tuple[object, ...], ...]
+
+    def column(self, name: str) -> Iterator[object]:
+        """Read one named column without losing duplicate or blank headers."""
+        index = self.headers.index(name)
+        return (row[index] for row in self.rows)
 
 
 @dataclass(frozen=True)

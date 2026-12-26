@@ -55,6 +55,7 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(normalize_nic(200000000001.0), '200000000001')
         self.assertEqual(normalize_nic(' 900000000v '), '900000000V')
         self.assertEqual(normalize_nic(None), '')
+        self.assertEqual(normalize_nic(float('nan')), '')
         self.assertTrue(is_valid_nic('900000000V'))
         self.assertFalse(is_valid_nic('123'))
 

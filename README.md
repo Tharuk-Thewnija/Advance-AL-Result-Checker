@@ -1,14 +1,16 @@
-# A/L Results Collector 5.0
+# A/L Results Collector 5.1
 
 Collect A/L results for a class and export them to Excel on Windows. Use only student records you have permission to access.
 
-**[Download the Windows x64 installer](https://github.com/Tharuk-Thewnija/Advance-AL-Result-Checker/releases/download/v5.0/ALResultsCollector-Setup-5.0.exe)** · [Portable ZIP](https://github.com/Tharuk-Thewnija/Advance-AL-Result-Checker/releases/download/v5.0/ALResultsCollector-5.0-portable.zip) · [Blank Excel template](https://github.com/Tharuk-Thewnija/Advance-AL-Result-Checker/releases/download/v5.0/Template.xlsx) · [Release notes](docs/releases/5.0.md)
+**[Download the Windows x64 installer](https://github.com/Tharuk-Thewnija/Advance-AL-Result-Checker/releases/download/v5.1/ALResultsCollector-Setup-5.1.exe)** · [Portable ZIP](https://github.com/Tharuk-Thewnija/Advance-AL-Result-Checker/releases/download/v5.1/ALResultsCollector-5.1-portable.zip) · [Blank Excel template](https://github.com/Tharuk-Thewnija/Advance-AL-Result-Checker/releases/download/v5.1/Template.xlsx) · [Release notes](docs/releases/5.1.md)
 
-- **Fast Automatic mode:** results come straight from the results service, with no browser.
-- **Manual mode:** no paid account needed. You solve each CAPTCHA in Chrome.
-- **Live progress:** see active workers, saved rows and results that need review. Stop and resume with the same workbook.
-- **One lookup per distinct NIC:** repeated rows keep their original positions and input values.
-- **Your file is never changed:** results go into a new `.xlsx` file.
+**New in 5.1** — Start a fresh batch without reopening the app. Attempt and credit counters reset for the new batch. Excel now distinguishes blank NICs from typing errors, and the activity log explains which service paused collection and why.
+
+- **Automatic mode** reads results directly from the service without opening a browser.
+- **Manual mode** lets you solve each CAPTCHA in Chrome without a paid account.
+- **Live progress** shows active workers, saved rows and results that need review. Stop and resume with the same workbook.
+- **Repeated NICs** share one lookup. Each row keeps its original position and input values.
+- **Excel export** creates a new `.xlsx` file and leaves the original workbook unchanged.
 
 ## How it works
 
@@ -29,9 +31,9 @@ flowchart LR
 
 Run the installer and open **A-L Results Collector** from the Start menu. For portable use, extract the entire ZIP and open `ALResultsCollector.exe`. Keep the `_internal` folder beside it. Both packages include `Template.xlsx`. Save a working copy in your own folder before adding student data.
 
-Both modes need internet access for live results. Only Manual mode needs Chrome. Neither download requires a separate Python installation. The binaries are unsigned. [SHA-256 checksums](https://github.com/Tharuk-Thewnija/Advance-AL-Result-Checker/releases/download/v5.0/SHA256SUMS-5.0.txt) are available for verification.
+Both modes need internet access for live results. Only Manual mode needs Chrome. Neither download requires a separate Python installation. The binaries are unsigned. [SHA-256 checksums](https://github.com/Tharuk-Thewnija/Advance-AL-Result-Checker/releases/download/v5.1/SHA256SUMS-5.1.txt) are available for verification.
 
-**Upgrading from 0.4.x?** Export unfinished work first. Close the old application before upgrading. Changes to subject data or saved settings can prevent an older session from resuming.
+**Upgrading?** Export unfinished work first and close the old application. If you use the portable version, extract the new ZIP into a separate folder. Changes to subject data or saved settings can prevent older sessions from resuming.
 
 ## Collect a class in 5 steps
 
@@ -62,8 +64,9 @@ sequenceDiagram
     App->>NoneCAP: Solve this CAPTCHA
     NoneCAP-->>App: Token
     App->>Results: NIC + exam year + token
-    Results-->>App: Results
-    App->>App: Save the row
+    Results-->>App: JSON response
+    App->>App: Check the NIC and year, then read fields and grades
+    App->>App: Save the outcome or pause with the row pending
 ```
 
 ## Credits and spending limits
@@ -73,14 +76,20 @@ In test runs, one lookup cost **11 to 12 credits**. So 25 students cost about 27
 | Setting | What it does |
 |---|---|
 | Parallel workers | How many students are looked up at once (1 to 5) |
-| Solve attempts | The most solve requests this app window will make |
-| Pause at (credits) | Stops new solves after this much spending. Solves already running can go over it |
+| Solve attempts | Maximum number of solve requests per batch, including free and failed requests |
+| Pause at (credits) | Stops new solves when the batch reaches this amount. Solves already running can go over it |
+
+All workers share the same batch limits. To run another batch in the same window, select the workbook, press **Start collection** and choose **Start fresh** when prompted. The app archives the previous progress, resets both counters and keeps your chosen limits. Your NoneCAP account balance is unchanged by the reset.
+
+**Resume** and retries keep the batch's usage in the same window. The counters are held in memory, so closing the app clears them. An unconfirmed charge pauses automatic collection for the whole window, even if you raise the limits.
 
 Use the number of distinct valid NICs to estimate the cost. Both modes group repeated NICs before collection, including differences in spaces, hyphens and letter case. Each input row stays in its original position with its own input values. **Skip** applies to all rows sharing the current lookup. During Resume, a matching completed result can fill pending duplicates without another request.
 
 Your API key stays in memory only. It is not saved to disk.
 
 ## Row results and pauses
+
+Empty or whitespace-only NIC cells are skipped with the note **Blank NIC**. Other invalid entries are skipped with **Invalid NIC format**. Neither uses a lookup or spends credits.
 
 ```mermaid
 flowchart TD
@@ -105,20 +114,24 @@ Check **Scrape Status** and **Scrape Notes** before using the export.
 | Skipped | Invalid input, a rejected lookup number, a confirmed no-result reply or a user skip. |
 | Pending | No outcome has been saved yet. |
 
-Automatic mode skips a student when the service returns HTTP 404 with the full message asking you to check an invalid NIC or index number. This rejection can omit the year. The app records the reason in **Scrape Notes** and continues with the other students. Select **Skipped** on Resume only if you want to retry skipped students with valid NIC formats.
+Automatic mode records **Results service reported Invalid Index/NIC Number (HTTP 404)** in **Scrape Notes** and continues when the service explicitly rejects the lookup number. The reply must include the full rejection message in `errMsge` or `errorMsg` and contain no candidate record or conflicting error. The service can omit the year for this rejection. Check the NIC and selected exam year before retrying. Select **Skipped** on Resume only if you want to retry skipped students with valid NIC formats.
 
-An unexplained 404, a server failure or a conflicting NIC or exam year still pauses collection. Result cards and general no-result replies still require a matching year. A result card without a NIC can be exported for review. When a returned NIC differs from the requested one, the app discards the grades.
+A partial rejection, conflicting information or an unexplained 404 pauses collection and leaves the student pending. A general “No records found” reply still requires a matching year. Result cards also require a matching year. A result card without a NIC can be exported for review. When a returned NIC differs from the requested one, the app discards the grades.
 
 ### If collection pauses
 
 | Cause | What to do |
 |---|---|
 | Spending or attempt limit | Raise the limit, then Resume |
-| NoneCAP or results service did not respond | Check your internet, wait a little, then Resume |
-| Charge could not be confirmed | Check your NoneCAP history before using Automatic again |
-| Results service rejected the request | Check the exam year and the log message |
+| DNS, secure connection, reset, refusal or timeout | Look at the affected service and operation. Check the connection before resuming. |
+| Rate limit or server error | Wait before resuming. HTTP 429 indicates a rate limit. |
+| NoneCAP account or solve failure | Check the API key, available credits or solve history as indicated. |
+| Charge could not be confirmed | Automatic mode is blocked for this session. Check NoneCAP history or use Manual mode. Raising limits cannot clear this block. |
+| Results service rejected verification | Check the activity log. Verification can fail even after a paid solve. |
+| Returned NIC or year differs | Check the input and selected year. The app discards the mismatched grades. |
+| Ambiguous reply, missing year, HTML or malformed JSON | Check the service before resuming. The student stays pending. |
 
-Resuming can use more credits.
+Resuming can use more credits. A timeout while checking an existing solve can trigger one repeat status check on that same job. A failed results lookup does not start another paid solve automatically.
 
 ## Saved progress
 
@@ -138,7 +151,9 @@ Windows stores progress and settings here.
 
 Automatic mode writes `failure-*.jsonl` reports in the `diagnostics` folder inside the path above. The activity log shows the file path. Reports cover NoneCAP errors, unanswered requests and unexpected results API errors. Invalid NICs and confirmed no-result replies appear as **Skipped** in the activity log and Excel, with the reason in **Scrape Notes**. These skips do not generate failure reports.
 
-For a results API error, find the **worker, row and HTTP status** together in the activity log. The app shows the service's message separately from its own decision, such as `unavailable`. An HTTP 404 alone does not confirm that the student has no result. If the body is empty, unreadable or contains no recognized message field, the log says so. Capturing the reply makes no additional requests.
+Look for the **worker, row, operation and cause** in the activity log. HTTP status, elapsed time and confirmed charges appear when available. The app shows the service's message separately from its own interpretation. An HTTP 404 alone does not confirm that the student has no result. Capturing the reply makes no additional requests.
+
+In a diagnostic file, `source` identifies the service and `code` gives the specific cause, such as `connection_reset`, `year_mismatch` or `rate_limited`. The older `outcome` field remains available. Read the final `batch_end` action to see whether collection finished, paused or was blocked. A recovered status check can appear in a successful batch. A missing `credits_charged` value does not mean that a solve was free.
 
 The report stores the response type and up to three short messages under `api_messages`, labeled by their source field. The log and report retain common error wording and replace unrecognized words or identifiers with `[redacted]`. This can hide unfamiliar wording. The app excludes full response bodies, student records, request URLs and credentials from these reports.
 
@@ -169,6 +184,8 @@ py -m venv .venv
 
 ### Test and package
 
+The app reads `.xlsx` files with openpyxl and `.xls` files with xlrd. It stores headers and rows as tuples so blank and duplicate labels keep their positions. The tests use pandas for independent Excel checks. The Windows package excludes pandas, NumPy, non-Windows Selenium Manager binaries and unused Qt Quick control styles.
+
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -180,7 +197,11 @@ powershell -ExecutionPolicy Bypass -File packaging/build.ps1
 | Folder | Contents |
 |---|---|
 | `al_results/` | Lookup, parsing, Excel and saved-progress code |
-| `al_results/nonecap/direct.py` | Automatic mode |
+| `al_results/nonecap/direct.py` | Automatic requests and pause handling |
+| `al_results/api_results.py` | Automatic response checks, JSON fields and subject-grade pairs |
+| `al_results/errors.py` | Shared network and service error codes, messages and skip notes |
+| `al_results/parsing.py` | Manual browser text parsing and shared grade and row rules |
+| `al_results/excel_io.py` | Workbook import, NIC checks and Excel export |
 | `qt_app/` | User interface |
 | `tests/` | Tests, using made-up data |
 | `packaging/` | Build scripts |

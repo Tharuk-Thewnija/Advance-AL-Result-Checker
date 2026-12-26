@@ -1,7 +1,7 @@
 """One paid job at a time; uncertain billing disables further automatic calls."""
 import re
 import time
-from al_results.failure_report import record_failure, record_step
+from al_results.failure_report import record_step
 
 from .budget import LimitReached, ChargeUnconfirmed
 from .client import ServiceError
@@ -16,7 +16,6 @@ class Interrupted(Exception):
 class Solver:
     def __init__(self, client, budget, notify):
         self.client, self.budget, self.notify = client, budget, notify
-        self.solution_meta = {}
         self.last_charge = 0
 
     def update(self, **extra):
@@ -72,7 +71,7 @@ class Solver:
         balance = self.client.balance()
         self.update(**balance)
         if balance['balance'] <= 0 and balance['plan_remaining'] <= 0:
-            raise ServiceError('insufficient_credits')
+            raise ServiceError('insufficient_credits', operation='balance check')
         self.controls(stop, skip)
         self.budget.reserve()
         self.update(stage='verifying', status='Waiting for verification…')
@@ -93,23 +92,20 @@ class Solver:
                 self.controls(stop, skip)
                 if reply.get('status') in ('solved', 'failed', 'expired', 'cancelled'):
                     terminal = True
-                    if reply['status'] != 'solved':
-                        record_failure(operation, reply['status'])
                     reply = self.receipt(job, reply)
                     token = reply.get('token')
                     if reply['status'] != 'solved' or not isinstance(token, str) or not 0 < len(token) <= 65536:
-                        raise ServiceError('solve_failed')
+                        code = reply['status'] if reply['status'] in ('expired', 'cancelled') else 'solve_failed'
+                        raise ServiceError(code, operation=operation, credits_charged=self.last_charge)
                     record_step('verification', 'solve_received', elapsed_ms=round((time.monotonic() - started) * 1000))
                     self.update(stage='results', status='Fetching results…')
-                    self.solution_meta = {name: reply.get(name) for name in ('resp_key', 'user_agent')
-                                          if isinstance(reply.get(name), str)}
                     return token
                 if reply.get('status') not in ('pending', 'solving'):
                     raise ServiceError('invalid_response', operation=operation)
                 stop.wait(min(.5, max(0, deadline - time.monotonic())))
                 self.controls(stop, skip)
                 if time.monotonic() >= deadline:
-                    raise ServiceError('solve_timeout', operation=operation)
+                    raise ServiceError('solve_timeout', operation='verification')
                 operation = 'solve status check'
                 if retrying_status_timeout:
                     record_step(operation, 'retry')

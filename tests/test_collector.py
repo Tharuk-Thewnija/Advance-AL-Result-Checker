@@ -5,7 +5,6 @@ import unittest
 import time
 import tracemalloc
 from unittest.mock import patch
-import pandas as pd
 from selenium.common.exceptions import TimeoutException, InvalidSessionIdException, NoSuchWindowException, WebDriverException
 from al_results.collector import collect, StopRequested, SkipCurrentRow, open_search_form
 from al_results.checkpoints import CheckpointStore
@@ -51,7 +50,8 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.events[-1].payload['processed'], 2)
 
     def test_normalized_duplicate_nics_share_lookup_and_resume_from_success(self):
-        self.book.frame['NIC'] = ['900000000V', '200000000001', '900 000 000-v']
+        self.book = InputWorkbook(self.book.path, 'hash', 'First', ('NIC',),
+                                  (('900000000V',), ('200000000001',), ('900 000 000-v',)))
         self.run_worker()
         self.assertEqual(BrowserStub.calls, ['900000000V', '200000000001'])
         store = CheckpointStore.open(self.book, self.config)
@@ -139,7 +139,8 @@ class CollectorTests(unittest.TestCase):
         self.browser_patch = patch('al_results.collector.BrowserSession', BrowserStub)
         self.browser_patch.start(); self.addCleanup(self.browser_patch.stop)
         BrowserStub.calls = []; BrowserStub.failure = None; BrowserStub.closed = False; BrowserStub.stop_after = None
-        self.book = InputWorkbook(self.root / 'a.xlsx', 'hash', 'First', pd.DataFrame({'NIC': ['900000000V', '200000000001', 'bad']}))
+        self.book = InputWorkbook(self.root / 'a.xlsx', 'hash', 'First', ('NIC',),
+                                  (('900000000V',), ('200000000001',), ('bad',)))
         self.config = RunConfig(self.book.path, ('20',), (), '2025', 1, self.root)
         self.stop = threading.Event(); self.skip = threading.Event(); self.events = []
 
@@ -199,7 +200,7 @@ class CollectorTests(unittest.TestCase):
 
     def test_1000_rows_bounded_handoff_and_no_automatic_export(self):
         self.book = InputWorkbook(self.book.path, 'large', 'First',
-                                  pd.DataFrame({'NIC': [f'20000000{i:04}' for i in range(1000)]}))
+                                  ('NIC',), tuple((f'20000000{i:04}',) for i in range(1000)))
         buffer = EventBuffer()
         start = time.perf_counter()
         tracemalloc.start()

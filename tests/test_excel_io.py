@@ -9,11 +9,39 @@ from al_results.models import RunConfig, RowResult
 
 
 class ExcelTests(unittest.TestCase):
+    def test_old_skips_for_blank_nics_are_corrected_on_reexport(self):
+        book = load_workbook(self.path)
+        saved = [RowResult(i, 'Skipped', {}, 'Invalid NIC format') for i in (2, 3)]
+        output = pd.read_excel(export_results(book, self.config, saved), keep_default_na=False)
+        self.assertEqual(output['Scrape Notes'].tolist()[2:4], ['Blank NIC', 'Invalid NIC format'])
+        self.assertEqual(saved[0].note, 'Invalid NIC format')
+
+    def test_runtime_handles_excel_without_pandas_or_numpy(self):
+        import subprocess
+        import sys
+        script = """
+import sys
+sys.modules['pandas'] = sys.modules['numpy'] = None
+from pathlib import Path
+from al_results.excel_io import load_workbook, export_results, validate_rows
+from al_results.models import RunConfig
+from qt_app import mock_benchmark
+source = Path(sys.argv[1])
+book = load_workbook(source)
+config = RunConfig(source, ('20',), (), '2025', 60, source.parent)
+output = load_workbook(export_results(book, config, []))
+assert validate_rows(output) == validate_rows(book)
+assert list(output.column('Scrape Status')) == ['Pending'] * 5
+"""
+        result = subprocess.run([sys.executable, '-c', script, str(self.path)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_export_types_use_result_keys_and_preserve_identifiers_and_input_columns(self):
         from openpyxl import load_workbook as open_excel
         from dataclasses import replace
         book = load_workbook(self.path)
-        book.frame['District Rank'] = 'original'
+        book = replace(book, headers=(*book.headers, 'District Rank'),
+                       rows=tuple((*row, 'original') for row in book.rows))
         config = replace(self.config, fields=('Index Number', 'District Rank', 'Island Rank', 'Z-Score'))
         rows = [RowResult(0, 'Completed', {'Index Number': '0001234', 'District Rank': '20',
                                          'Island Rank': '1,234', 'Z-Score': '-0.4321', 'subject:20': 'A'}),
@@ -58,9 +86,9 @@ class ExcelTests(unittest.TestCase):
         sheet.append(['900000001V'])
         workbook.save(self.path)
         workbook.close()
-        frame = load_workbook(self.path).frame
-        self.assertEqual(list(frame.columns), ['NIC', None])
-        self.assertEqual(frame.values.tolist(), [['900000000V', 'extra'], [None, None], ['900000001V', None]])
+        book = load_workbook(self.path)
+        self.assertEqual(list(book.headers), ['NIC', None])
+        self.assertEqual(list(map(list, book.rows)), [['900000000V', 'extra'], [None, None], ['900000001V', None]])
 
     def test_formatting_does_not_expand_the_input_rectangle(self):
         from openpyxl import Workbook
@@ -80,8 +108,8 @@ class ExcelTests(unittest.TestCase):
                 emitted_cells += len(row)
                 yield row
         with patch.object(ReadOnlyWorksheet, 'iter_rows', observed):
-            frame = load_workbook(self.path).frame
-        self.assertEqual(frame.shape, (1, 2))
+            book = load_workbook(self.path)
+        self.assertEqual((len(book.rows), len(book.headers)), (1, 2))
         self.assertLess(emitted_cells, 1000)
 
     def setUp(self):
@@ -103,7 +131,7 @@ class ExcelTests(unittest.TestCase):
         self.assertIsNotNone(rows[2][2])
         self.assertIsNotNone(rows[3][2])
         self.assertIsNone(rows[4][2])
-        self.assertEqual(book.frame.iloc[1]['NIC'], 200000000001)
+        self.assertEqual(book.rows[1][book.headers.index('NIC')], 200000000001)
 
     def test_safe_selected_export_and_collision(self):
         book = load_workbook(self.path)
@@ -139,7 +167,10 @@ class ExcelTests(unittest.TestCase):
 
     def test_literal_formula_strings_are_not_executed(self):
         book = load_workbook(self.path)
-        book.frame.at[0, 'Name'] = '=1+1'
+        from dataclasses import replace
+        first = list(book.rows[0])
+        first[book.headers.index('Name')] = '=1+1'
+        book = replace(book, rows=(tuple(first), *book.rows[1:]))
         path = export_results(book, self.config, [])
         from openpyxl import load_workbook as open_excel
         with_book = open_excel(path)
@@ -153,8 +184,8 @@ class ExcelTests(unittest.TestCase):
         sheet.append(['#N/A', 'first', 'second', 'unnamed value'])
         excel.save(self.path); excel.close()
         book = load_workbook(self.path)
-        self.assertEqual(list(book.frame.columns), ['NIC', 'Name', 'Name', None])
-        self.assertEqual(book.frame.iloc[0, 0], '#N/A')
+        self.assertEqual(list(book.headers), ['NIC', 'Name', 'Name', None])
+        self.assertEqual(book.rows[0][0], '#N/A')
         self.assertIsNotNone(validate_rows(book)[0][2])
         output = export_results(book, self.config, [])
         excel = read_excel(output)
@@ -181,7 +212,9 @@ class ExcelTests(unittest.TestCase):
         book = xlwt.Workbook()
         sheet = book.add_sheet('First')
         sheet.write(0, 0, 'NIC'); sheet.write(1, 0, '900000000V')
+        sheet.write(3, 0, '-')
         book.save(str(path))
         result = load_workbook(path)
         self.assertEqual(result.sheet_name, 'First')
-        self.assertEqual(result.frame.iloc[0]['NIC'], '900000000V')
+        self.assertEqual(next(result.column('NIC')), '900000000V')
+        self.assertEqual([error for _, _, error in validate_rows(result)], [None, 'Blank NIC', 'Invalid NIC format'])

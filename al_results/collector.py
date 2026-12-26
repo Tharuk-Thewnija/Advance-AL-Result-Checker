@@ -223,7 +223,7 @@ def collect(config, workbook, store, emit, stop_event, skip_event):
     terminal = 'finished'
     reason = ''
     error = ''
-    counts = collection_counts(len(workbook.frame))
+    counts = collection_counts(len(workbook.rows))
     try:
         plan = CollectionPlan(workbook, store, config.retry_statuses)
         counts = plan.counts

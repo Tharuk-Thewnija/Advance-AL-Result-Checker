@@ -24,6 +24,12 @@ def verify(executable, output):
     assert (payload / 'qt_app/qml/Main.qml').is_file()
     manager = payload / 'selenium/webdriver/common/windows/selenium-manager.exe'
     assert manager.is_file()
+    assert not list(payload.rglob('selenium-manager'))
+    assert not any((payload / name).exists() for name in ('pandas', 'numpy', 'numpy.libs', 'pandas.libs'))
+    controls = payload / 'PySide6/qml/QtQuick/Controls'
+    assert (controls / 'Basic').is_dir()
+    assert not any((controls / style).exists() for style in
+                   ('FluentWinUI3', 'Fusion', 'Imagine', 'Material', 'Universal', 'Windows'))
     assert not list(payload.rglob('*tkinter*'))
     assert not list(payload.rglob('icuuc.dll'))
     assert (payload / 'third_party_licenses/LGPL-3.0.txt').is_file()

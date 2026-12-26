@@ -1,4 +1,4 @@
-"""Window-session soft credit threshold and strict submission-count limit."""
+"""Per-batch credit threshold and submission limit shared by all workers."""
 import threading
 
 
@@ -27,11 +27,22 @@ class Budget:
         with self.lock:
             self.credit_limit = credit_limit; self.max_attempts = max_attempts
 
-    def check(self):
+    def start_batch(self):
+        with self.lock:
+            if self.blocked:
+                return  # An unconfirmed charge remains a window-wide safety stop.
+            self.spent = self.attempts = 0
+            self.receipts.clear()
+
+    def check_billing(self):
         with self.lock:
             if self.blocked: raise ChargeUnconfirmed('Charge could not be confirmed. Automatic mode is paused for this session.')
-            if self.spent >= self.credit_limit: raise LimitReached('Session credit threshold reached.')
-            if self.attempts >= self.max_attempts: raise LimitReached('Session automatic-attempt limit reached.')
+
+    def check(self):
+        with self.lock:
+            self.check_billing()
+            if self.spent >= self.credit_limit: raise LimitReached('Batch credit threshold reached.')
+            if self.attempts >= self.max_attempts: raise LimitReached('Batch automatic-attempt limit reached.')
 
     def reserve(self):
         with self.lock:

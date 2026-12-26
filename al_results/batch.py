@@ -22,7 +22,7 @@ class CollectionPlan:
     def __init__(self, workbook, store, retry_statuses):
         self.store = store
         saved = {row.position: row for row in store.results()}
-        self.counts = collection_counts(len(workbook.frame), saved.values())
+        self.counts = collection_counts(len(workbook.rows), saved.values())
         self.jobs = []
         self.previous = {}
         rows = validate_rows(workbook)

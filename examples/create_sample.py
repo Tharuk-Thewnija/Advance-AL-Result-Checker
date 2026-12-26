@@ -1,11 +1,15 @@
 """Create a safe demonstration workbook; replace sample NICs before collection."""
 from pathlib import Path
-import pandas as pd
+from openpyxl import Workbook
 
 if __name__ == '__main__':
     path = Path('sample_students.xlsx')
     if path.exists():
         raise SystemExit('sample_students.xlsx already exists; choose another directory.')
-    pd.DataFrame({'Student': ['Example student 1', 'Example student 2'],
-                  'NIC': ['REPLACE_WITH_NIC_1', 'REPLACE_WITH_NIC_2']}).to_excel(path, index=False)
+    workbook = Workbook()
+    workbook.active.append(['Student', 'NIC'])
+    for number in (1, 2):
+        workbook.active.append([f'Example student {number}', f'REPLACE_WITH_NIC_{number}'])
+    workbook.save(path)
+    workbook.close()
     print(f'Created {path.resolve()}. Sample IDs are intentionally invalid; replace them with your student NICs.')

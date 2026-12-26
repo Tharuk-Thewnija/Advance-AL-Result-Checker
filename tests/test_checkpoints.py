@@ -5,7 +5,6 @@ import unittest
 import subprocess
 import sys
 from unittest.mock import patch
-import pandas as pd
 from al_results.models import InputWorkbook, RunConfig, RowResult
 from al_results.checkpoints import CheckpointStore, CheckpointMismatch
 
@@ -17,7 +16,7 @@ class CheckpointTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.patch = patch('al_results.checkpoints.checkpoint_path', return_value=self.root / 'current.sqlite3')
         self.patch.start(); self.addCleanup(self.patch.stop)
-        self.book = InputWorkbook(self.root / 'a.xlsx', 'hash1', 'Sheet1', pd.DataFrame({'NIC': ['900000000V'] * 3}))
+        self.book = InputWorkbook(self.root / 'a.xlsx', 'hash1', 'Sheet1', ('NIC',), (('900000000V',),) * 3)
         self.config = RunConfig(self.book.path, ('20',), (), '2025', 180, self.root)
 
     def test_save_close_reopen_and_pending(self):
@@ -62,12 +61,11 @@ class CheckpointTests(unittest.TestCase):
         script = '''
 import os, sys
 from pathlib import Path
-import pandas as pd
 import al_results.checkpoints as checkpoints
 from al_results.models import InputWorkbook, RunConfig, RowResult
 root=Path(sys.argv[1])
 checkpoints.checkpoint_path=lambda: root / 'current.sqlite3'
-book=InputWorkbook(root/'a.xlsx', 'hash1', 'Sheet1', pd.DataFrame({'NIC':['900000000V']*3}))
+book=InputWorkbook(root/'a.xlsx', 'hash1', 'Sheet1', ('NIC',), (('900000000V',),) * 3)
 config=RunConfig(book.path, ('20',), (), '2025', 180, root)
 store=checkpoints.CheckpointStore.open(book,config)
 store.save(RowResult(0,'Completed',{'subject:20':'A'}))
